@@ -33,6 +33,7 @@ class RelationshipIndex:
         self._services: dict[tuple[str,str], tuple[str,int]] = {}
         self._conversation_by_recipient: dict[str, tuple[str, int]] = {}
         self._targets: dict[tuple[str, str, str], tuple[str, int]] = {}
+        self._poll_targets: dict[tuple[str, str, str], tuple[str, int]] = {}
         self._record_ids: set[str] = set()
         self._sealed = False
 
@@ -75,6 +76,9 @@ class RelationshipIndex:
                 if sent["status"] == "known":
                     key = (item["chat_id"], item["author_id"], sent["utc_ms"])
                     self._add(self._targets, key, item["entity_id"])
+                    poll = item.get("poll")
+                    if poll and isinstance(poll.get("question"), str):
+                        self._add(self._poll_targets, (item["chat_id"], sent["utc_ms"], poll["question"]), item["entity_id"])
 
     @classmethod
     def build(cls, namespace: str, records: Iterable[CanonicalRecord]) -> RelationshipIndex:
@@ -133,6 +137,29 @@ class RelationshipIndex:
         if quote["resolution"] != "resolved":
             diagnostics.add("quote-target-" + quote["resolution"])
 
+    def _resolve_event_target(self, event, item, diagnostics):
+        event["target_ref"] = None
+        kind = event["type"]
+        target = event["target_sent"]
+        eligible = (target["status"] == "known" and item["conversation_status"] == "resolved")
+        if kind == "pinMessage":
+            self._required(event, "target_author_ref", "target_author_status", diagnostics)
+            eligible = eligible and event["target_author_status"] == "resolved"
+            key = (item["chat_id"], event["target_author_id"], target["utc_ms"])
+            index = self._targets
+        else:
+            eligible = eligible and isinstance(event["target_question"], str)
+            key = (item["chat_id"], target["utc_ms"], event["target_question"])
+            index = self._poll_targets
+        candidate, count = index.get(key, ("", 0)) if eligible else ("", 0)
+        state = "ambiguous" if count > 1 else "unresolved"
+        if count == 1 and candidate != item["entity_id"] and self._status(candidate) == "resolved":
+            event["target_ref"] = candidate
+            state = "resolved"
+        event["target_status"] = state
+        if state != "resolved":
+            diagnostics.add("event-target-" + state)
+
     def resolve(self, record: CanonicalRecord) -> CanonicalRecord:
         if not self._sealed:
             raise RuntimeError("relationship index is not sealed")
@@ -169,6 +196,8 @@ class RelationshipIndex:
                     self._resolve_quote(item["quote"], item, diagnostics)
                 event = item.get("event")
                 if event:
+                    if event["type"] in {"pinMessage", "pollTerminate"}:
+                        self._resolve_event_target(event, item, diagnostics)
                     for update in event.get("updates", []):
                         for actor in update["actors"]:
                             candidate,count = self._services.get((actor["service_kind"],actor["service_id"]),("",0))

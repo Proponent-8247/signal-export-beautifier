@@ -397,6 +397,10 @@ class Projection:
                 view["updates"] = [{"type": u["type"] if u["supported"] else "unsupported",
                     "actors": [{"role": a["role"], "recipient_id": self._recipient(a.get("recipient_ref"), a.get("recipient_status"))}
                                for a in u["actors"]]} for u in event.get("updates", [])]
+            if event_type in {"pinMessage", "pollTerminate"}:
+                target = self._message_ids.get(event.get("target_ref")) if event.get("target_status") == "resolved" else None
+                view["target_id"] = target
+                view["target_status"] = "resolved" if target is not None else "unavailable"
             result["event"] = view
         if item.get("send_statuses"):
             result["delivery"] = [{"recipient_id": self._recipient(v.get("recipient_ref"), v.get("recipient_status")),

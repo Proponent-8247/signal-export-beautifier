@@ -104,6 +104,12 @@
       });node.append(list);
     }
     if(m.event)node.append(text("p",[m.event.type,m.event.call_type,m.event.direction,m.event.state,m.event.simple_type,m.event.duration_ms===undefined?null:m.event.duration_ms+" ms"].filter(Boolean).join(" · ")));
+    if(m.event&&m.event.target_status) {
+      if(m.event.target_id&&location.has(m.event.target_id)) {
+        const button=text("button","Jump to event target");button.type="button";
+        button.addEventListener("click",()=>jump(m.event.target_id));node.append(button);
+      }else node.append(text("p","Event target unavailable","warning"));
+    }
     if(m.event&&m.event.updates)for(const update of m.event.updates) {
       const details=text("p",update.type);
       for(const actor of update.actors)details.append(text("div",actor.role+": "+sender(actor.recipient_id)));

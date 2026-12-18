@@ -91,3 +91,43 @@ class EventAndPollTests(unittest.TestCase):
         message["event"]=dict(sorted(event.items()))
         self.assertEqual(expected,search_entry(message,0,0,{"recipient-1":"A"}))
         self.assertIn("VIDEO_CALL",expected["text"])
+
+    def test_pin_and_poll_termination_exact_targets(self):
+        base=b"".join(LINES[:3])+frame(self.poll())
+        def update(kind,value,sent):
+            return frame({"chatItem":{"chatId":"2","authorId":"1","dateSent":sent,
+                         "directionless":{},"updateMessage":{kind:value}}})
+        pin=update("pinMessage",{"targetSentTimestamp":"123","authorId":"1"},"124")
+        close=update("pollTerminate",{"targetSentTimestamp":"123","question":"Question"},"125")
+        reader,records=scan(base+pin+close)
+        index=RelationshipIndex.build(reader.namespace,records)
+        resolved=[index.resolve(r) for r in records]
+        target=resolved[-3].payload["entity_id"]
+        for event in resolved[-2:]:
+            self.assertEqual(event.disposition,"interpreted")
+            self.assertEqual(event.payload["event"]["target_ref"],target)
+        projection=Projection(lambda:iter(resolved),ProjectionPolicy(
+            conversation_ids=(resolved[3].payload["entity_id"],)),source_complete=True)
+        messages=list(projection.messages())
+        self.assertEqual(messages[-1]["event"]["target_id"],messages[0]["id"])
+        self.assertEqual(messages[-2]["event"]["target_id"],messages[0]["id"])
+        reader,records=scan(base+frame(self.poll())+close)
+        event=RelationshipIndex.build(reader.namespace,records).resolve(records[-1])
+        self.assertEqual(event.disposition,"unsupported")
+        self.assertEqual(event.payload["event"]["target_status"],"ambiguous")
+
+    def test_pin_expiry_and_future_group_access_level(self):
+        value=msg("123","text")
+        value["chatItem"]["pinDetails"]={"pinnedAtTimestamp":"124","pinNeverExpires":True}
+        _,records=scan(b"".join(LINES[:3])+frame(value))
+        self.assertEqual(records[-1].payload["pin_details"]["pinned"]["utc_ms"],"124")
+        self.assertTrue(records[-1].payload["pin_details"]["never_expires"])
+        value["chatItem"]["pinDetails"]["pinExpiresAtTimestamp"]="125"
+        _,records=scan(b"".join(LINES[:3])+frame(value))
+        self.assertEqual(records[-1].disposition,"malformed")
+        _,records=scan(b"".join(LINES[:3])+frame({"chatItem":{
+            "chatId":"2","authorId":"1","dateSent":"123","directionless":{},
+            "updateMessage":{"groupChange":{"updates":[
+                {"groupMembershipAccessLevelChangeUpdate":{"accessLevel":99}}
+            ]}}}}))
+        self.assertEqual(records[-1].disposition,"unsupported")

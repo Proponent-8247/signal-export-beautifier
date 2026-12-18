@@ -561,6 +561,8 @@ def _group_details(obj, schema, diagnostics, prefix=""):
                     {"inviterAci":"aci","inviteeAci":"aci","inviteePni":"pni"},
                     diagnostics, f"invitee:{i}:")
                 actors.extend(extra)
+        elif field == "accessLevel":
+            details[field] = _enum_value(obj[field], ("UNKNOWN","ANY","MEMBER","ADMINISTRATOR","UNSATISFIABLE"), diagnostics)
         else:
             details.update(_typed_fields(obj, {field: kind}, diagnostics))
     return actors, details
@@ -605,6 +607,18 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
                "send_statuses": _send_statuses(details, entity_id, namespace, diagnostics)}
     _typed_fields(details, {"read": "bool", "sealedSender": "bool"}, diagnostics)
     _typed_fields(obj, {"sms": "bool", "expireStartDate": "uint64", "expiresInMs": "uint64"}, diagnostics)
+    if "pinDetails" in obj:
+        pin = _object(obj["pinDetails"])
+        _fields(pin, {"pinnedAtTimestamp", "pinExpiresAtTimestamp", "pinNeverExpires"}, diagnostics)
+        pinned = timestamp(pin, "pinnedAtTimestamp")
+        _check_timestamp(pinned, diagnostics, required=True)
+        expires = timestamp(pin, "pinExpiresAtTimestamp")
+        _check_timestamp(expires, diagnostics)
+        if "pinExpiresAtTimestamp" in pin and "pinNeverExpires" in pin:
+            raise InvalidRecord("conflicting-pin-expiry")
+        _typed_fields(pin, {"pinNeverExpires": "bool"}, diagnostics)
+        payload["pin_details"] = {"pinned": pinned, "expires": expires,
+                                  "never_expires": pin.get("pinNeverExpires")}
     if variant == "standardMessage":
         item = obj[variant]
         _fields(item, {"text", "attachments", "longText", "reactions", "quote", "linkPreview"}, diagnostics)
@@ -696,6 +710,22 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
                 names = ("UNKNOWN_STATE", "GENERIC", "JOINED", "RINGING", "ACCEPTED", "DECLINED",
                          "MISSED", "MISSED_NOTIFICATION_PROFILE", "OUTGOING_RING")
             payload["event"]["state"] = _enum_value(call.get("state"), names, diagnostics)
+        elif event in {"pinMessage", "pollTerminate"}:
+            value = update[event]
+            _fields(value, {"targetSentTimestamp", "authorId"} if event == "pinMessage"
+                    else {"targetSentTimestamp", "question"}, diagnostics)
+            target = timestamp(value, "targetSentTimestamp")
+            _check_timestamp(target, diagnostics, required=True)
+            payload["event"]["target_sent"] = target
+            if event == "pinMessage":
+                author_id = _identifier(value, "authorId")
+                payload["event"].update({"target_author_id": author_id,
+                    "target_author_ref": f"{namespace}:recipient:{author_id}"})
+            else:
+                question = _optional_string(value, "question")
+                if question is None:
+                    diagnostics.add("missing-poll-target-question")
+                payload["event"]["target_question"] = question
         elif event == "groupChange":
             group = update[event]
             _fields(group, {"updates"}, diagnostics)

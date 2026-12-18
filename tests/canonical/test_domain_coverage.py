@@ -60,3 +60,14 @@ class DomainCoverageTests(unittest.TestCase):
         item["chatItem"]["outgoing"]["read"] = "false"
         _, records = scan(b"".join(LINES[:3]) + frame(item))
         self.assertEqual(records[-1].disposition, "malformed")
+
+    def test_path_hash_and_unbounded_utf16_ranges_are_preserved(self):
+        body="C:\\synthetic\\test.bin\r\n"+("a"*64)+"\r\n  "+("\U0001f600"*400)+"\n"
+        item=msg("123",body)
+        ranges=[{"start":i,"length":1,"style":"BOLD"} for i in range(350)]
+        item["chatItem"]["standardMessage"]["text"]["bodyRanges"]=ranges
+        _,records=scan(b"".join(LINES[:3])+frame(item))
+        payload=records[-1].payload
+        self.assertEqual(payload["body"],body)
+        self.assertEqual(payload["body_ranges"],ranges)
+        self.assertEqual(payload["body_range_unit"],"utf16-code-unit")

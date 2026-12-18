@@ -143,7 +143,7 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
                 require(vote["count"] is None or (nonnegative(vote["count"]) and vote["count"]<=2**32-1),"invalid vote count")
     if "event" in row:
         e=row["event"]
-        require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state","call_type","simple_type","duration_ms","updates"}
+        require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state","call_type","simple_type","duration_ms","updates","target_id","target_status"}
                 and _string(e["type"]), "invalid event")
         for k in ("started","ended"):
             if k in e:_time(e[k])
@@ -152,6 +152,16 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
         if "duration_ms" in e:
             require(_string(e["duration_ms"]) and re.fullmatch(r"(0|[1-9][0-9]{0,19})",e["duration_ms"])
                     and int(e["duration_ms"])<=2**64-1,"invalid event duration")
+        if e["type"] in {"pinMessage","pollTerminate"}:
+            require({"target_id","target_status"} <= e.keys() and e["target_status"] in {"resolved","unavailable"},
+                    "invalid event target status")
+            if e["target_status"] == "resolved":
+                require(_string(e["target_id"]), "invalid event target")
+                refs.add(e["target_id"])
+            else:
+                require(e["target_id"] is None, "unavailable event target must not be exposed")
+        else:
+            require(not {"target_id","target_status"}.intersection(e), "unexpected event target")
         if "updates" in e:
             require(e["type"]=="groupChange" and isinstance(e["updates"],list),"invalid group updates")
             for update in e["updates"]:
