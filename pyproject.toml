@@ -29,7 +29,7 @@ namespaces = false
 signal_export_beautifier = [
     "resources/*.html",
     "resources/*.css",
-    "resources/*.js",
+    "resources/viewer/*.js",
     "resources/images/icons/*.png",
     "resources/images/avatars/*.png",
 ]

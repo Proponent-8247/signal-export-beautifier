@@ -51,7 +51,13 @@ class Extraction(unittest.TestCase):
                 target = node.targets[0]
                 if isinstance(target, ast.Name) and target.id in RESOURCE_MAP:
                     expected = ast.literal_eval(node.value)
-                    actual = (PACKAGE / "resources" / RESOURCE_MAP[target.id]).read_text(encoding="utf-8")
+                    if target.id == "APP_JS":
+                        # Independently reassemble the numbered source fragments.
+                        fragments = sorted((PACKAGE / "resources" / "viewer").glob("*.js"))
+                        self.assertEqual(len(fragments), 11)
+                        actual = "".join(p.read_text(encoding="utf-8") for p in fragments)
+                    else:
+                        actual = (PACKAGE / "resources" / RESOURCE_MAP[target.id]).read_text(encoding="utf-8")
                     self.assertEqual(expected, actual, target.id)
         old = BASELINE.parent / "images"
         new = PACKAGE / "resources" / "images"
