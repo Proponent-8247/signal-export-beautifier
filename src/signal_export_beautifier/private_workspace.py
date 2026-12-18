@@ -228,6 +228,33 @@ class PrivateDirectory:
                 os.close(fd)
 
 
+def publish_directory(parent: SecureRoot, old: str, new: str, identity) -> None:
+    """Publish an exclusively staged private sibling; never replace a target."""
+    portable_component(old)
+    portable_component(new)
+    if old.casefold() == new.casefold():
+        raise ValueError("distinct names required")
+    parent.verify_root()
+    if new.casefold() in {name.casefold() for name in parent.listdir()}:
+        raise FileExistsError("destination already exists")
+    with PrivateDirectory.open(parent.path / old) as candidate:
+        if candidate.root.identity != identity:
+            raise UnsafePathError("staged directory identity changed")
+    handle = _root_handle(parent)
+    if sys.platform == "win32":
+        _native(parent).rename(handle, old, new, replace=False, directory=True)
+    else:
+        _rename_noreplace(handle, old, new)
+        fd = parent._backend.root._read_fd()
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    with PrivateDirectory.open(parent.path / new) as published:
+        if published.root.identity != identity:
+            raise UnsafePathError("published directory identity changed")
+
+
 def _rename_noreplace(parent_fd, old, new):
     libc = ctypes.CDLL(None, use_errno=True)
     try:

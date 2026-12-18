@@ -176,9 +176,9 @@ class PrivateWindows:
         import msvcrt
         return self.verify(msvcrt.get_osfhandle(stream.fileno()), False)
 
-    def rename(self, parent, old, new, *, replace):
+    def rename(self, parent, old, new, *, replace, directory=False):
         portable_component(new)
-        handle = self._open(parent, old, directory=False, access=0x00130080,
+        handle = self._open(parent, old, directory=directory, access=0x00130080,
                             disposition=1, share=3)
         try:
             encoded = new.encode("utf-16-le")

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from signal_export_beautifier.securefs import SecureRoot, UnsafePathError
-from signal_export_beautifier.private_workspace import PrivateDirectory
+from signal_export_beautifier.private_workspace import PrivateDirectory, publish_directory
 
 
 class PrivateWorkspaceTests(unittest.TestCase):
@@ -65,3 +65,17 @@ class PrivateWorkspaceTests(unittest.TestCase):
                 with self.assertRaises(UnsafePathError):
                     directory.write_bytes(name, b"canary")
             self.assertFalse((self.base / "outside").exists())
+
+
+    def test_publish_directory_without_replacing_destination(self):
+        with SecureRoot(self.base) as parent:
+            with PrivateDirectory.create(parent, "stage") as stage:
+                stage.write_bytes("record", b"synthetic")
+                identity = stage.root.identity
+            with PrivateDirectory.create(parent, "existing"):
+                pass
+            with self.assertRaises(FileExistsError):
+                publish_directory(parent, "stage", "existing", identity)
+            publish_directory(parent, "stage", "published", identity)
+            self.assertFalse((self.base / "stage").exists())
+            self.assertEqual((self.base / "published" / "record").read_bytes(), b"synthetic")
