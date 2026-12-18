@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from textual.widgets import Button, Checkbox, Input, Select, SelectionList, Static
 
@@ -47,7 +48,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         await pilot.press("enter")
         await pilot.pause()
         await asyncio.wait_for(app.workers.wait_for_complete(),timeout=60)
-        await pilot.pause()
+        # Textual Button ignores keyboard presses during its 0.2s active effect.
+        await pilot.pause(0.25)
 
     async def test_guided_scope_and_digest_pins(self):
         fixture(self.source)
@@ -116,7 +118,7 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.archive.exists())
             app.query_one("#best",Checkbox).value=True
             await self.press(app,pilot,"build")
-            self.assertEqual(verify_current(self.archive).status,"valid-incomplete")
+            self.assertEqual(verify_current(self.archive).status,"valid-incomplete",app.status_message)
             await self.press(app,pilot,"list")
             self.assertTrue(app.listing[2])
             await self.press(app,pilot,"all")
@@ -138,3 +140,38 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"build")
             self.assertFalse(self.archive.exists())
             self.assertFalse(app.busy)
+
+    async def test_busy_progress_and_quit_gate(self):
+        app=create_app()
+        started=asyncio.Event()
+        finish=asyncio.Event()
+
+        async def controlled(args,progress):
+            self.assertEqual(args[0],"plan")
+            progress("inventory-frozen")
+            started.set()
+            await finish.wait()
+            return 0,{"source_sha256":"1"*64,"files":2,"bytes":10}
+
+        with patch("signal_export_beautifier.tui.run_cli",side_effect=controlled) as run:
+            async with app.run_test(size=(100,40)) as pilot:
+                self.set_paths(app)
+                app.query_one("#plan",Button).focus()
+                await pilot.press("enter")
+                await asyncio.wait_for(started.wait(),timeout=5)
+                try:
+                    self.assertTrue(app.busy)
+                    self.assertTrue(app.query_one("#form").disabled)
+                    self.assertEqual(app.status_message,"Progress: inventory-frozen")
+                    app.action_quit()
+                    self.assertTrue(app.busy)
+                    self.assertIn("quit is disabled",app.status_message)
+                    self.assertEqual(run.call_count,1)
+                finally:
+                    finish.set()
+                await asyncio.wait_for(app.workers.wait_for_complete(),timeout=5)
+                await pilot.pause()
+                self.assertFalse(app.busy)
+                self.assertFalse(app.query_one("#form").disabled)
+                self.assertIsNotNone(app.plan)
+                self.assertFalse(self.archive.exists())
