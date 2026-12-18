@@ -1,4 +1,4 @@
-include LICENSE README.md pyproject.toml signal-export-beautifier.py MANIFEST.in
+include LICENSE README.md pyproject.toml signal-export-beautifier.py MANIFEST.in requirements-build.lock requirements-interactive.lock
 recursive-include src/signal_export_beautifier *.py *.html *.css *.js *.png
 prune tests
 prune docs

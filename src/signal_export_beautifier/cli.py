@@ -51,7 +51,7 @@ from .terminal import (
 def choose_options(args: argparse.Namespace) -> BuildOptions:
     questionary = load_questionary() if not (args.input and args.no_interactive) else None
     if not questionary and not args.input:
-        raise RuntimeError("questionary is not installed. Install it with: python3 -m pip install --user questionary")
+        raise RuntimeError("questionary is not installed. See the README for the locked optional interactive dependencies")
 
     if not (args.input and args.no_interactive):
         print_interactive_prompt_header()

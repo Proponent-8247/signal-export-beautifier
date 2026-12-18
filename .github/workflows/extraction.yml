@@ -9,6 +9,8 @@ on:
       - 'MANIFEST.in'
       - 'tests/extraction/**'
       - 'tests/baseline/**'
+      - 'README.md'
+      - 'requirements-interactive.lock'
       - 'requirements-build.lock'
       - '.github/workflows/extraction.yml'
   workflow_dispatch:
@@ -65,3 +67,16 @@ jobs:
           fi
           "$py" -m pip install --no-index --no-deps dist/*.whl
           "$py" -I tests/extraction/check_artifacts.py --installed
+
+      - name: Verify optional interactive dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Windows ]; then
+            py="$RUNNER_TEMP/seb-installed/Scripts/python.exe"
+          else
+            py="$RUNNER_TEMP/seb-installed/bin/python"
+          fi
+          "$py" -m pip install --require-hashes --only-binary=:all: -r requirements-interactive.lock
+          "$py" -m pip check
+          "$py" -I -c "from signal_export_beautifier.terminal import load_questionary; assert load_questionary() is not None"

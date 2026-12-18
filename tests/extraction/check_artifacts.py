@@ -48,7 +48,8 @@ def inspect_artifacts(wheel, sdist):
             raise AssertionError("multiple sdist roots")
         root = next(iter(roots))
         allowed_root = {"LICENSE", "README.md", "pyproject.toml", "MANIFEST.in",
-                        "signal-export-beautifier.py", "PKG-INFO", "setup.cfg"}
+                        "signal-export-beautifier.py", "PKG-INFO", "setup.cfg",
+                        "requirements-build.lock", "requirements-interactive.lock"}
         for member in archive.getmembers():
             parts = PurePosixPath(member.name).parts[1:]
             if FORBIDDEN.intersection(parts) or ".." in parts or member.issym() or member.islnk():

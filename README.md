@@ -1,220 +1,57 @@
-# Signal Export Beautifier: Turn raw Signal Desktop exports into beautiful, local HTML archives
+# Signal Export Beautifier
 
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](#requirements)
-[![Static HTML](https://img.shields.io/badge/output-static%20HTML-4c8eda)](#output)
-[![Runs Locally](https://img.shields.io/badge/network-none-2ea44f)](#privacy)
+A local, Signal-inspired viewer for existing Signal Desktop exports. It does not access live Signal databases, export messages from devices, or establish message authenticity.
 
-Signal Export Beautifier takes a Signal Desktop export folder containing `metadata.json`, `main.jsonl`, and `files/`, then builds a browser-friendly archive that feels and looks very close to the official Signal Desktop app.
+**Development preview:** This checkout is not a verified preservation or sharing tool. Use synthetic test exports only. The legacy renderer can omit or misinterpret data, include unrelated sensitive details, and replace a previously marked output directory. Never use your original export as an output directory. Keep outputs private until the preservation, security and sharing implementations have been independently validated.
 
-This tool is designed for long-term archiving, local review, and selective sharing of Signal conversations that do justice to conversational integrity and context beyond screenshots of chats, all without needing a server, database, cloud account, or large dependency stack.
+## Requirements and installation
 
-**Note:** *This project does not export your Signal Desktop messages for you, it beautifies your raw export and makes it much more human readable. To export your Signal messages, use the built in chat history exporter found inside of "Chats" in the official Signal Desktop settings. [Learn more](https://aboutsignal.com/news/signal-desktop-update-local-backups-chat-export-pinned-messages/)*
+CPython 3.11–3.14 on Linux or Windows. No mandatory third-party runtime packages or Node.js. Use a virtual environment, activate it using your platform's normal procedure, then install from this checkout:
 
----
-
-## Preview
-
-### Chats Preview Panel 
-
-Includes all your chats on a left sidebar, with a similar look to Signal Desktop:
-
-<p align="left">
-  <img width="90%" src="https://raw.githubusercontent.com/Tormented/signal-export-beautifier/refs/heads/main/screenshot-preview-chats.png">
-</p>
-
-### Calls Preview Panel
-
-Includes all your calls on a left sidebar, with a similar look to Signal Desktop:
-
-<p align="left">
-  <img width="90%" src="https://raw.githubusercontent.com/Tormented/signal-export-beautifier/refs/heads/main/screenshot-preview-calls.png">
-</p>
-
----
-
-## Features
-
-### Archive Viewer
-
-* Clean, dark Signal-inspired interface with conversation lists, profiles, settings pages, and standalone chat exports
-* Root archive viewer (`export.html`) plus per-chat exports for sharing or offline browsing
-* Fully local-first with no telemetry or external dependencies
-
-### Conversation Rendering
-
-* Messages, reactions, replies, edits, pinned messages, deleted messages, and system events
-* Signal-style timestamps, date separators, avatars, and delivery/read indicators
-* Preserves conversation structure as closely as possible to Signal Desktop
-
-### Media & Attachments
-
-* Images, videos, audio, stickers, documents, and file attachments
-* In-browser media previews with automatic attachment matching
-* Graceful fallbacks when media is unavailable or intentionally excluded
-
-### Groups, Calls & Archive Metadata
-
-* Group chats with members, admins, descriptions, avatars, and update history
-* Call history viewer with incoming, outgoing, missed, and declined calls
-* Exported settings, privacy information, chat folders, and archive metadata
-
-### Debugging & Transparency
-
-* Optional debug mode for parsing, media resolution, and export diagnostics
-* Sensitive Signal data redacted by default
-* Detailed build summaries and troubleshooting information when needed
-
-
----
-
-## Requirements
-
-- Python **3.9+**
-- A Signal Desktop export folder containing:
-
-```text
-SignalExport/
-├── metadata.json
-├── main.jsonl
-└── files/
+```sh
+python -m venv .venv
+# Activate the environment before running the following commands.
+python -m pip install --require-hashes --only-binary=:all: -r requirements-build.lock
+python -m pip install --no-build-isolation --no-deps .
 ```
 
-- Optional but recommended interactive dependency:
+The optional interactive interface requires the separately declared and locked dependencies:
 
-```bash
-python3 -m pip install --user questionary
+```sh
+python -m pip install --require-hashes --only-binary=:all: -r requirements-interactive.lock
 ```
 
----
-
-## Installation
-
-Clone or download the project, then place the UI resource images beside the script:
-
-```text
-signal-export-beautifier/
-├── signal-export-beautifier.py
-└── images/
-    ├── icons/
-    └── avatars/
-```
-
-Install the optional prompt UI:
-
-```bash
-python3 -m pip install --user questionary
-```
-
----
+Installation may require network access to acquire dependencies; viewing and noninteractive rendering use local resources. A source checkout also supports the original entrypoint `python signal-export-beautifier.py`. Images, HTML templates, CSS and ordered JavaScript fragments are packaged automatically; do not copy images alongside the script.
 
 ## Usage
 
-Run the interactive builder:
+Run against a synthetic fixture directory containing `metadata.json`, `main.jsonl` and optionally `files/`. Select a new, disjoint output path:
 
-```bash
-python3 signal-export-beautifier.py
+```sh
+python -m signal_export_beautifier -i /path/to/test-export -o /path/to/new-preview --all-chats --no-interactive --no-media --hide-owner
 ```
 
-You will be prompted for:
+The installed command `signal-export-beautifier` accepts the same flags. With the optional dependencies installed, invoking without flags starts the interactive interface.
 
-1. The Signal export folder directory ... *(containing main.jsonl)*
-2. The output folder directory ... *(where the beautified export goes)*
-3. Whether to copy media into the archive
-4. Whether to write debug reports
-5. Which chats to include
-6. Whether to share owner account details in beautified export ... *(e.g., username, display, etc.)*
-
-Once all 6 prompts are answered, you're done!
-
-View your local beautified export:
-
-```text
-<output-folder>/export.html
-```
-
----
-
-## Non-interactive Usage
-
-Use CLI flags for repeatable builds or batch jobs:
-
-```bash
-python3 main.py -i /path/to/SignalExport -i /path/to/SignalArchive --all-chats --no-interactive
-```
-
-With debug reports:
-
-```bash
-python3 main.py -i /path/to/SignalExport -o /path/to/SignalArchive --all-chats --debug --no-interactive
-```
-
-Without copying media:
-
-```bash
-python3 main.py -i /path/to/SignalExport -o /path/to/SignalArchive --all-chats --no-media --no-interactive
-```
-
----
-
-## CLI Options
-
-This project was designed to be used interactively with questionary to create your beautified export, but you may use CLI flags to get the job done if you'd like.
-
-| Option | Description |
+| Flag | Behavior |
 |---|---|
-| `-h`, `--help` | Show this help message and exit |
-| `-i`, `--input` | Signal export folder containing `metadata.json`, `main.jsonl`, and `files/`. |
-| `-o`, `--output` | Output archive folder. |
-| `--all-chats` | Include every chat without prompting for selection. |
-| `--no-media` | Do not copy media. Attachments render as metadata cards. |
-| `--debug` | Write debug reports under `debug/`. |
-| `--no-interactive` | Run from CLI flags where possible. Best used with `--input`, `--output`, and `--all-chats`. |
+| `-h`, `--help` | Show command help |
+| `-i`, `--input` | Export directory |
+| `-o`, `--output` | Output directory |
+| `--all-chats` | Select all conversations |
+| `--no-interactive` | Noninteractive mode when input and output are supplied |
+| `--no-media` | Omit attachment copies in the legacy viewer |
+| `--hide-owner` | Suppress selected account details; not anonymization |
+| `--debug` | Legacy diagnostic reports; may contain sensitive data |
 
----
+Open the generated `export.html` locally. Per-chat pages are found under `chats/`. The legacy output includes data scripts and assets; individual pages are not guaranteed to be independently portable or safe to share. Do not treat output as proof of completeness.
 
-## Output
+## Architecture
 
-A normal archive build looks like this:
+The source package separates CLI and optional terminal interaction, importers, configuration and models, recipient and message logic, media handling, privacy, application orchestration, archive output and resource loading. The viewer's numbered JavaScript fragments are concatenated in a fixed order into a single classic script, retaining compatibility with local-file viewing. Domain changes are separate from mechanical extraction.
 
-```text
-SignalArchive/
-├── .signal-export-beautifier
-├── export.html
-├── resources/
-│   ├── css/style.css
-│   ├── js/app.js
-│   ├── js/data.js
-│   ├── images/
-│   └── media/
-├── chats/
-│   └── <chat-slug>/
-│       ├── chat-export.html
-│       └── _assets/
-└── debug/   <-- optional
-```
+See the architecture specifications in the source repository for the intended preservation and verification contracts. They describe requirements, not currently verified capabilities.
 
-### Important Files
+## Privacy and license
 
-| File/folder | Purpose |
-|---|---|
-| `export.html` | Main archive viewer with all selected chats |
-| `resources/js/data.js` | Generated archive data used by the viewer, treat as sensitive |
-| `resources/media/` | Copied attachments and media files |
-| `chats/<chat>/chat-export.html` | Standalone single-chat export |
-| `debug/` | Optional parse/media/schema reports |
-
----
-
-## Privacy Warning
-
-**Signal does not permanently store your messages on its servers by default.**
-
-By creating a copy of your chat export, you increase the risk that your private messages could be compromised and viewed by anyone who gains access to your device, backups, cloud storage, or any other locations where these files containing your chats are stored.
-
-It is **HIGHLY** recommended to treat chat archives as highly sensitive data, and to keep your raw export, as well as your beautified export, stored somewhere safe and encrypted!
-
----
-
-## License
-
-See the LICENSE file for licensing details and copyright.
+Treat source exports, diagnostic reports and generated files as sensitive. Store them securely with appropriate access controls and encryption at rest. The project license is in LICENSE. The Signal-inspired assets and marks are inherited from the original repository; no affiliation with Signal is implied.

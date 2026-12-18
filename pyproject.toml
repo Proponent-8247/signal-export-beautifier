@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 dependencies = []
 
 [project.optional-dependencies]
-interactive = ["questionary==2.1.1"]
+interactive = ["questionary==2.1.1", "prompt-toolkit==3.0.53", "wcwidth==0.2.14"]
 
 [project.scripts]
 signal-export-beautifier = "signal_export_beautifier.cli:main"
