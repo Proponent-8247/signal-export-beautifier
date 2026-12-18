@@ -79,3 +79,15 @@ class EventAndPollTests(unittest.TestCase):
         result=RelationshipIndex.build(reader.namespace,records).resolve(records[-2])
         self.assertEqual(result.disposition,"unsupported")
         self.assertEqual(result.payload["event"]["updates"][0]["actors"][0]["recipient_status"],"ambiguous")
+
+
+    def test_event_index_independent_of_mapping_order(self):
+        from signal_export_beautifier.derivative_format import search_entry
+        event={"type":"individualCall","direction":"INCOMING","call_type":"VIDEO_CALL","state":"MISSED"}
+        message={"id":"message-1","conversation_id":"chat-1","author_id":"recipient-1",
+                 "sent":{"utc_ms":"123"},"variant":"updateMessage","body":None,"quote":None,
+                 "attachments":[],"reactions":[],"revisions":[],"event":event}
+        expected=search_entry(message,0,0,{"recipient-1":"A"})
+        message["event"]=dict(sorted(event.items()))
+        self.assertEqual(expected,search_entry(message,0,0,{"recipient-1":"A"}))
+        self.assertIn("VIDEO_CALL",expected["text"])

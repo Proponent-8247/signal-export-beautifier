@@ -61,7 +61,9 @@ def search_entry(message, chunk, slot, labels):
             for group in item["poll"]["votes"]:
                 values.extend(labels.get(v["recipient_id"], "") for v in group)
         if "event" in item:
-            values.extend(v for v in item["event"].values() if isinstance(v, str))
+            # Canonical JSON sorts mapping keys; producer and replay must index identically.
+            values.extend(item["event"][key] for key in sorted(item["event"])
+                          if isinstance(item["event"][key], str))
             for update in item["event"].get("updates", []):
                 values.append(update["type"])
                 values.extend(labels.get(a["recipient_id"], "") for a in update["actors"])
