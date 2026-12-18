@@ -1,57 +1,52 @@
 # Signal Export Beautifier
 
-A local, Signal-inspired viewer for existing Signal Desktop exports. It does not access live Signal databases, export messages from devices, or establish message authenticity.
+A local, offline viewer and preservation tool for existing Signal Desktop exports. It does not access live Signal databases, retrieve messages from devices, or establish message authenticity.
 
-**Development preview:** This checkout is not a verified preservation or sharing tool. Use synthetic test exports only. The legacy renderer can omit or misinterpret data, include unrelated sensitive details, and replace a previously marked output directory. Never use your original export as an output directory. Keep outputs private until the preservation, security and sharing implementations have been independently validated.
+**Development preview.** Independent acceptance, real-export compatibility, browser, scale and fault-injection verification are still required before production use. Test with synthetic exports only. Do not use your original export as an output directory.
 
-## Requirements and installation
+## Installation
 
-CPython 3.11–3.14 on Linux or Windows. No mandatory third-party runtime packages or Node.js. Use a virtual environment, activate it using your platform's normal procedure, then install from this checkout:
+CPython 3.11–3.14 on Linux or Windows. No mandatory third-party runtime packages or Node.js. Activate a virtual environment using your platform's normal procedure, then install from this checkout:
 
 ```sh
 python -m venv .venv
-# Activate the environment before running the following commands.
+# Activate the environment before continuing.
 python -m pip install --require-hashes --only-binary=:all: -r requirements-build.lock
 python -m pip install --no-build-isolation --no-deps .
 ```
 
-The optional interactive interface requires the separately declared and locked dependencies:
+Dependency installation may require network access; archive operations and viewing use local files. The source checkout also supports `python signal-export-beautifier.py`. Run `python -m signal_export_beautifier --help` and subcommand help for supported arguments.
+
+## Workflow
+
+Use separate, disjoint directories for input, private preservation, and each derivative. Replace the example paths and IDs with your own.
 
 ```sh
-python -m pip install --require-hashes --only-binary=:all: -r requirements-interactive.lock
+python -m signal_export_beautifier inspect -i /path/to/test-export
+python -m signal_export_beautifier plan -i /path/to/test-export -o /path/to/private-archive
+python -m signal_export_beautifier build -i /path/to/test-export -o /path/to/private-archive
+python -m signal_export_beautifier list -i /path/to/private-archive
+python -m signal_export_beautifier export -i /path/to/private-archive -o /path/to/new-view --chat CONVERSATION_ID --format both
+python -m signal_export_beautifier verify -i /path/to/new-view
+python -m signal_export_beautifier recover -i /path/to/private-archive
 ```
 
-Installation may require network access to acquire dependencies; viewing and noninteractive rendering use local resources. A source checkout also supports the original entrypoint `python signal-export-beautifier.py`. Images, HTML templates, CSS and ordered JavaScript fragments are packaged automatically; do not copy images alongside the script.
+The installed `signal-export-beautifier` command accepts the same subcommands. `--all-chats` explicitly selects all listed conversations; repeat `--chat` for a subset. Use `--expect-source-sha256` on build to pin the plan's source digest and `--expect-manifest-sha256` where supported to pin a previously recorded manifest hash.
 
-## Usage
+The private archive contains immutable generations and exact source-byte objects, including raw data outside the selected conversation. A verified generation is published by replacing the CURRENT pointer only after its contents are checked. Earlier generations are retained. Recovery lists candidates; promotion is explicit and requires a pinned candidate manifest hash. Do not manually edit archive files.
 
-Run against a synthetic fixture directory containing `metadata.json`, `main.jsonl` and optionally `files/`. Select a new, disjoint output path:
+Derivatives are published to a new directory; an existing destination is refused. Open `export.html` locally for HTML exports. JSONL exports contain scoped machine-readable messages. The default omits media and hides the owner's display identity. `--include-media` explicitly opts in to verified, inert attachment downloads. `--redact-file` takes a UTF-8 file with one case-sensitive literal per line; it cannot be combined with media. Hiding the owner or literal redaction does not guarantee anonymity.
 
-```sh
-python -m signal_export_beautifier -i /path/to/test-export -o /path/to/new-preview --all-chats --no-interactive --no-media --hide-owner
-```
+Strict mode refuses incomplete interpretation. Explicit `--best-effort` permits a marked incomplete generation or derivative after review and returns exit status 3. Unknown source variants are retained in the private raw objects, not silently converted to supported messages.
 
-The installed command `signal-export-beautifier` accepts the same flags. With the optional dependencies installed, invoking without flags starts the interactive interface.
+The old one-step rendering flags are intentionally rejected before any writes. Use the build/list/export sequence instead. There is no automatic conversion of legacy output directories.
 
-| Flag | Behavior |
-|---|---|
-| `-h`, `--help` | Show command help |
-| `-i`, `--input` | Export directory |
-| `-o`, `--output` | Output directory |
-| `--all-chats` | Select all conversations |
-| `--no-interactive` | Noninteractive mode when input and output are supplied |
-| `--no-media` | Omit attachment copies in the legacy viewer |
-| `--hide-owner` | Suppress selected account details; not anonymization |
-| `--debug` | Legacy diagnostic reports; may contain sensitive data |
+## Privacy, verification and limitations
 
-Open the generated `export.html` locally. Per-chat pages are found under `chats/`. The legacy output includes data scripts and assets; individual pages are not guaranteed to be independently portable or safe to share. Do not treat output as proof of completeness.
+Never share the private archive. It can include keys, profiles, unrelated conversations, and other sensitive source bytes. Private workspaces use restrictive permissions and handle-relative access checks; these are not encryption. Protect the source and archive with appropriate encryption and access controls. Derivatives are scoped, not necessarily anonymous: content itself may identify participants. Verify a derivative against a trusted manifest hash before relying on its integrity. A hash proves byte consistency, not authenticity of the original messages.
 
-## Architecture
+Supported source formats are explicitly interpreted; the current adapter covers a source-derived Signal Desktop v1 export schema. Actual exporter-produced compatibility and additional record variants require further evidence. Unsupported or ambiguous data fail closed in strict mode. Local viewing does not require an online service. Browser support, performance, security and compatibility must be established by the acceptance gates.
 
-The source package separates CLI and optional terminal interaction, importers, configuration and models, recipient and message logic, media handling, privacy, application orchestration, archive output and resource loading. The viewer's numbered JavaScript fragments are concatenated in a fixed order into a single classic script, retaining compatibility with local-file viewing. Domain changes are separate from mechanical extraction.
+## Architecture and license
 
-See the architecture specifications in the source repository for the intended preservation and verification contracts. They describe requirements, not currently verified capabilities.
-
-## Privacy and license
-
-Treat source exports, diagnostic reports and generated files as sensitive. Store them securely with appropriate access controls and encryption at rest. The project license is in LICENSE. The Signal-inspired assets and marks are inherited from the original repository; no affiliation with Signal is implied.
+The source package separates source acquisition, canonical records and relationships, verified media, private storage and generation publication, projection, derivative verification, offline viewer and CLI. The architecture specifications describe the intended contracts and acceptance requirements. The project license is in LICENSE. No affiliation with Signal is implied.

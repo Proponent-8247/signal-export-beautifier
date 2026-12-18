@@ -8,6 +8,7 @@
   const recipients = new Map(view.recipients.map(r => [r.id, r.label]));
   const location = new Map(index.map(r => [r.id,r]));
   const cache = new Map();
+  let loadQueue = Promise.resolve();
   let matches = [], page = 0, epoch = 0, formatter, dayFormatter;
   const text = (tag, value, cls) => {
     const node = document.createElement(tag);
@@ -43,7 +44,7 @@
   function chunk(number) {
     if (!Number.isInteger(number)||number<0||number>=view.chunk_count) return Promise.reject(Error("Invalid chunk"));
     if (cache.has(number)) return cache.get(number);
-    const job=new Promise((resolve,reject)=>{
+    const job=loadQueue.catch(()=>{}).then(()=>new Promise((resolve,reject)=>{
       const script=document.createElement("script");
       script.src="chunk-"+number+".js";
       script.onload=()=>{
@@ -55,7 +56,8 @@
       };
       script.onerror=()=>{script.remove();reject(Error("Missing message chunk"));};
       document.head.append(script);
-    });
+    }));
+    loadQueue=job;
     cache.set(number,job);
     // Bound the live chunk cache. A pending promise is still held by its caller.
     if(cache.size>12)cache.delete(cache.keys().next().value);
