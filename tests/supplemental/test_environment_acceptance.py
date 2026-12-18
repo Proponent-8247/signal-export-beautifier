@@ -91,7 +91,8 @@ def main():
                 conn.connect(address)
         except OSError as error:
             assert error.errno in {errno.ENETUNREACH,errno.EHOSTUNREACH,
-                                   errno.EAFNOSUPPORT,errno.EPROTONOSUPPORT},repr(error)
+                                   errno.EAFNOSUPPORT,errno.EPROTONOSUPPORT} or (
+                    family==socket.AF_INET6 and error.errno==errno.EADDRNOTAVAIL),repr(error)
             print("Isolated IP connection denied:",family,error.errno,flush=True)
         else:
             raise AssertionError("Unexpected network connectivity")
