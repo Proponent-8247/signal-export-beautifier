@@ -23,10 +23,30 @@ VERSION=PYPROJECT["project"]["version"]
 EXPECTED_LICENSES={
     "setuptools":{"MIT"},
     "playwright":{"Apache-2.0","Apache Software License"},
-    "greenlet":{"MIT","MIT AND PSF-2.0","MIT OR PSF-2.0","MIT License","Python Software Foundation License"},
+    "greenlet":{"MIT","MIT AND PSF-2.0","MIT AND Python-2.0","MIT OR PSF-2.0","MIT License","Python Software Foundation License"},
     "pyee":{"MIT","MIT License"},
     "typing-extensions":{"PSF-2.0","Python Software Foundation License","PSF License"},
 }
+
+# Observed and reviewed on the exact hash-locked setuptools wheel. These
+# libraries are confined to build infrastructure and are never redistributed
+# in the product. A changed vendor version or declaration requires review.
+VENDORED_BUILD_LICENSES = {
+    ("autocommand","2.2.2"): {"GNU Lesser General Public License v3 (LGPLv3)"},
+    ("backports-tarfile","1.2.0"): {"MIT License"},
+    ("importlib-metadata","8.7.1"): {"Apache-2.0"},
+    ("jaraco-text","4.0.0"): {"MIT License"},
+    ("jaraco-context","6.1.0"): {"MIT"},
+    ("jaraco-functools","4.4.0"): {"MIT"},
+    ("more-itertools","10.8.0"): {"MIT"},
+    ("packaging","26.3"): {"Apache-2.0 OR BSD-2-Clause"},
+    ("platformdirs","4.4.0"): {"MIT"},
+    ("tomli","2.4.0"): {"MIT"},
+    ("wheel","0.46.3"): {"MIT"},
+    ("zipp","3.23.0"): {"MIT"},
+}
+VENDORED_PARENT = ("setuptools","84.2.1",
+                   "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2")
 
 
 def locked(path):
@@ -120,7 +140,9 @@ def main():
             ref=f"{parent}#vendored/{location}"
             refs.append(ref)
             queries.add((vn,vv))
-            if not vl or not set(vl)<=EXPECTED_LICENSES.get(vn,set()):
+            allowed=(VENDORED_BUILD_LICENSES.get((vn,vv),set())
+                     if (name,version,digest)==VENDORED_PARENT and scope=="build" else set())
+            if not vl or not set(vl)<=allowed:
                 review.append({"name":vn,"version":vv,"parent":parent,
                                "licenses":vl,"reason":"unreviewed-vendored-license-metadata"})
             components.append({"type":"library","bom-ref":ref,"name":vn,"version":vv,
@@ -153,10 +175,12 @@ def main():
     for (name,version),result in zip(versions,results):
         for item in result.get("vulns",[]):
             findings.append({"package":name,"version":version,"id":item["id"]})
-    report={"database":"OSV PyPI exact-version query","findings":findings,"license_review":review,
+    report={"queried_versions":[{"name":n,"version":v} for n,v in versions],
+            "database":"OSV PyPI exact-version query","findings":findings,"license_review":review,
             "scope":"locked Python build/test wheels and nested vendored distributions with metadata; runtime dependency set empty",
             "limitations":["Browser binaries and runner toolchain are external test infrastructure.",
-                           "GitHub Actions pins are reviewed separately; this is not a source-code vulnerability scan."]}
+                           "GitHub Actions pins are reviewed separately; this is not a source-code vulnerability scan.",
+                           "Metadata-based license review is confined to locked build/test infrastructure. LGPL autocommand is not distributed."]}
     (output/"dependency-review.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n",encoding="utf-8")
     print(json.dumps({"dependency_review":report},sort_keys=True),flush=True)
     if findings or review:
