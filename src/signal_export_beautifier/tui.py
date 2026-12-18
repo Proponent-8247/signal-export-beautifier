@@ -115,6 +115,7 @@ def create_app():
             yield Footer()
 
         def status(self,message):
+            self.status_message=message
             self.query_one("#status",Static).update(message)
 
         def path(self,name):

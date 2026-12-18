@@ -93,9 +93,12 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"verify-archive")
             await self.press(app,pilot,"recover")
             self.assertEqual((self.source/"main.jsonl").read_bytes(),original)
-            self.assertIn("Recovery inspection",str(app.query_one("#status",Static).render()))
+            self.assertIn("Recovery inspection",app.status_message)
             # An independently published new generation invalidates the selection's pin.
+            with (self.source/"main.jsonl").open("ab") as stream:
+                stream.write(b"\n")
             build_archive(self.source,self.archive)
+            self.assertNotEqual(verify_current(self.archive).manifest_sha256,app.listing[1])
             stale=self.base/"stale-export"
             app.query_one("#view",Input).value=str(stale)
             await self.press(app,pilot,"export")
