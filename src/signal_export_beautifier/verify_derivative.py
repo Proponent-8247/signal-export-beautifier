@@ -12,6 +12,7 @@ from .acquisition import stream_digest
 from .canonical import decode_json
 from .derivative_format import (ASSETS, CHUNK_SIZE, DERIVATIVE_FORMAT, EXPORTERS,
                          asset_bytes, assignment, js_value, search_entry)
+from .version import APP_VERSION
 from .manifest import (UnsupportedArchive, digest_string, keys, nonnegative,
                        parse_wire, read_rows, require, wire)
 from .private_workspace import PrivateDirectory
@@ -186,7 +187,9 @@ def verify_derivative(path: Path, *, expected_sha256=None) -> Verification:
             manifest=parse_wire(raw)
             if not isinstance(manifest,dict) or manifest.get("format")!=DERIVATIVE_FORMAT:
                 raise UnsupportedArchive("unsupported derivative")
-            keys(manifest,{"format","exporters","complete","summary","files"})
+            keys(manifest,{"format","application","exporters","complete","summary","files"})
+            if manifest["application"] != APP_VERSION:
+                raise UnsupportedArchive("unsupported application version")
             formats=manifest["exporters"]
             require(isinstance(formats,list) and formats and formats==sorted(set(formats)) and
                     set(formats)<=set(EXPORTERS.values()),"invalid exporter versions")

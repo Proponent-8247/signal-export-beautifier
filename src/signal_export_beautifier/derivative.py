@@ -9,6 +9,7 @@ from uuid import uuid4
 from .acquisition import stream_digest
 from .generation import open_archive, _pointer
 from .manifest import (InvalidArchive, read_canonical, read_rows, require, wire)
+from .version import APP_VERSION
 from .private_workspace import PrivateDirectory, publish_directory
 from .projection import Projection, ProjectionPolicy
 from .securefs import SecureRoot, preflight_destination
@@ -90,7 +91,7 @@ def _emit(stage, objects, projection, formats):
             output.append(name)
     entries = [_entry(stage, name) for name in output]
     entries.extend(_copy_media(objects, stage, projection.blobs))
-    manifest = {"format": DERIVATIVE_FORMAT, "exporters": [EXPORTERS[f] for f in formats],
+    manifest = {"format": DERIVATIVE_FORMAT, "application": APP_VERSION, "exporters": [EXPORTERS[f] for f in formats],
                 "complete": projection.complete, "summary": projection.header,
                 "files": sorted(entries, key=lambda e: e["path"])}
     raw = wire(manifest)

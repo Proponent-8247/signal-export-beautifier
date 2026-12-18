@@ -10,6 +10,7 @@ from .acquisition import inventory_digest
 from .canonical import (ADAPTER_ID, SCHEMA_VERSION, CanonicalRecord, InventoryEntry,
                         RawRecordRef, canonical_json, decode_json)
 from .pathrules import relative_parts
+from .version import APP_VERSION
 
 FORMAT = "signal-export-private-v1"
 FORMAT_BYTES = (FORMAT + "\n").encode("ascii")
@@ -103,13 +104,20 @@ def counts(value: Any, allowed: set[str], total: int):
             sum(value.values()) == total, "invalid disposition totals")
 
 
+def preservation_cache_key(source_sha256: str) -> str:
+    require(digest_string(source_sha256), "invalid source digest")
+    return sha256(wire({"application": APP_VERSION, "adapter": ADAPTER_ID,
+                        "schema": SCHEMA_VERSION, "format": FORMAT,
+                        "source_sha256": source_sha256})).hexdigest()
+
+
 def parse_manifest(raw: bytes) -> dict[str, Any]:
     manifest = parse_wire(raw)
     require(isinstance(manifest, dict), "manifest must be object")
     if (manifest.get("format"), manifest.get("adapter"), manifest.get("schema")) != (
             FORMAT, ADAPTER_ID, SCHEMA_VERSION):
         raise UnsupportedArchive("unsupported archive contract")
-    keys(manifest, {"format", "adapter", "schema", "source", "source_sha256",
+    keys(manifest, {"format", "adapter", "schema", "application", "cache_key", "source", "source_sha256",
                     "namespace", "files", "record_count", "dispositions",
                     "media_count", "media_statuses", "complete"})
     source = _inventory(manifest["source"], field="name")
@@ -117,6 +125,9 @@ def parse_manifest(raw: bytes) -> dict[str, Any]:
     source_by_name = {e.name: e for e in source}
     require({"metadata.json", "main.jsonl"} <= source_by_name.keys(), "required raw streams absent")
     require(manifest["source_sha256"] == inventory_digest(source), "source inventory hash mismatch")
+    if manifest["application"] != APP_VERSION:
+        raise UnsupportedArchive("unsupported application version")
+    require(manifest["cache_key"] == preservation_cache_key(manifest["source_sha256"]), "invalid preservation cache key")
     streams = [source_by_name[n] for n in ("metadata.json", "main.jsonl")]
     namespace = sha256("".join(f"{e.name}\t{e.length}\t{e.sha256}\n" for e in streams)
                        .encode("ascii")).hexdigest()
@@ -151,6 +162,7 @@ def parse_pointer(raw: bytes) -> dict[str, str]:
 
 def make_manifest(source, namespace, files, records: Counter, media: Counter) -> dict[str, Any]:
     result = {"format": FORMAT, "adapter": ADAPTER_ID, "schema": SCHEMA_VERSION,
+              "application": APP_VERSION, "cache_key": preservation_cache_key(source.sha256),
               "source": [{"name": e.name, "length": e.length, "sha256": e.sha256}
                          for e in source.files],
               "source_sha256": source.sha256, "namespace": namespace,

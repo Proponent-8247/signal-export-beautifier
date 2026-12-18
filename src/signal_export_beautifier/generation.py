@@ -11,7 +11,7 @@ from .acquisition import copy_inventory_file, snapshot, stream_digest, verify_sn
 from .canonical import CanonicalReader, InventoryEntry
 from .inventory_media import InventoryMedia, attachments, object_signatures
 from .manifest import (FORMAT_BYTES, HEX32, InvalidArchive, digest_string, make_manifest,
-                       parse_pointer, require, wire)
+                       parse_pointer, preservation_cache_key, require, wire)
 from .private_workspace import PrivateDirectory
 from .relationships import RelationshipIndex
 from .securefs import SecureRoot, preflight_destination
@@ -148,7 +148,7 @@ def _emit_generation(source, inventory, generation, fault):
 
 
 def build_archive(source_path: Path, destination: Path, *, best_effort=False, fault=None,
-                  expected_source_sha256=None):
+                  expected_source_sha256=None, reuse_verified=False):
     """Build and verify a new generation; never modify previous generations.
 
     The fault hook is an internal test seam. Any prepublication exception
@@ -168,8 +168,20 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                 require(root.root.identity not in source.ancestors and
                         source.identity not in root.root.ancestors, "archive overlaps source")
                 with root.lock_file("LOCK"):
-                    _verified_pointer(root)
+                    previous = _pointer(root)
+                    if previous is not None:
+                        current = verify_generation(root.path / "generations" / previous["generation"],
+                                                    expected_sha256=previous["manifest_sha256"])
+                        require(current.valid, "current generation is invalid")
                     fault("previous-verified")
+                    if reuse_verified and previous is not None and current.manifest["cache_key"] == preservation_cache_key(inventory.sha256):
+                        if current.status != "valid-complete" and not best_effort:
+                            raise IncompleteArchive("strict reuse refused incomplete interpretation")
+                        verify_snapshot(source, inventory)
+                        preflight_destination(source, destination)
+                        root.verify()
+                        require(_pointer(root) == previous, "current pointer changed during reuse")
+                        return previous["generation"], current
                     generation_id = uuid4().hex
                     with root.subdirectory("generations") as generations, \
                             generations.subdirectory(generation_id, create=True) as generation:

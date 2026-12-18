@@ -19,7 +19,7 @@ from .securefs import SecureRoot, preflight_destination
 from .verify_archive import verify_generation
 from .verify_derivative import verify_derivative
 
-APP_VERSION = "v1.0.0.dev0"
+from .version import APP_VERSION
 EXIT = {"valid-complete": 0, "invalid": 1, "valid-incomplete": 3, "unsupported": 4}
 
 
@@ -121,6 +121,7 @@ def build_arg_parser():
     p=command("build","Publish a private generation, preserving all raw source bytes")
     source(p);output(p);best(p)
     p.add_argument("--expect-source-sha256",help="Require the full source digest from plan before writing")
+    p.add_argument("--reuse-verified",action="store_true",help="Reuse an unchanged fully reverified generation")
     p=command("list","List stable private conversation IDs and counts")
     source(p);expected(p)
     p=command("export","Publish a new portable scoped derivative")
@@ -163,7 +164,7 @@ def main(argv=None):
             return 0 if report["interpretation_complete_before_media"] else 3
         if args.command=="build":
             generation,result=build_archive(args.input,args.output,best_effort=args.best_effort,
-                                            expected_source_sha256=args.expect_source_sha256)
+                                            expected_source_sha256=args.expect_source_sha256, reuse_verified=args.reuse_verified)
             _print({"generation":generation,"status":result.status,"manifest_sha256":result.manifest_sha256})
             return EXIT[result.status]
         if args.command=="list":
