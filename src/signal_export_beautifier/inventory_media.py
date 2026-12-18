@@ -62,7 +62,7 @@ class InventoryMedia:
             else:
                 result.update(status="resolved", reason="plaintext-sha256-verified",
                               sha256=entry.sha256, size=entry.length,
-                              signature=self.signatures[entry.sha256], source_path=entry.name)
+                              signature=self.signatures.get(entry.sha256), source_path=entry.name)
         return result
 
 

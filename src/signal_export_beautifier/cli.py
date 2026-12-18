@@ -16,7 +16,7 @@ from .private_workspace import PrivateDirectory
 from .projection import IncompleteProjection, ProjectionPolicy
 from .relationships import RelationshipIndex
 from .securefs import SecureRoot, preflight_destination
-from .verify_archive import verify_generation
+from .verify_archive import verify_projection_input
 from .verify_derivative import verify_derivative
 
 from .version import APP_VERSION
@@ -72,7 +72,7 @@ def _archive_chats(path, *, expected=None):
         require(pointer is not None, "no published generation")
         require(expected is None or pointer["manifest_sha256"] == expected, "archive changed")
         generation = root.path/"generations"/pointer["generation"]
-        result = verify_generation(generation,expected_sha256=pointer["manifest_sha256"])
+        result = verify_projection_input(generation,expected_sha256=pointer["manifest_sha256"])
         require(result.valid,"private archive failed verification")
         counts=Counter()
         chats={}
@@ -169,7 +169,8 @@ def main(argv=None):
             return EXIT[result.status]
         if args.command=="list":
             result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256)
-            _print({"status":result.status,"manifest_sha256":result.manifest_sha256,"conversations":chats})
+            _print({"status":result.status,"manifest_sha256":result.manifest_sha256,
+                    "verification_coverage":result.coverage,"conversations":chats})
             return EXIT[result.status]
         if args.command=="export":
             result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256)

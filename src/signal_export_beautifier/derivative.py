@@ -13,7 +13,8 @@ from .version import APP_VERSION
 from .private_workspace import PrivateDirectory, publish_directory
 from .projection import Projection, ProjectionPolicy
 from .securefs import SecureRoot, preflight_destination
-from .verify_archive import verify_generation
+from .verify_archive import verify_projection_input
+from .verified_media import identify_signature
 
 from .derivative_format import (ASSETS, CHUNK_SIZE, DERIVATIVE_FORMAT, EXPORTERS,
                                 asset_bytes, assignment, js_value, search_entry)
@@ -39,6 +40,8 @@ def _copy_media(objects, stage, blobs):
         for digest, (size, signature) in sorted(blobs.items()):
             name = digest + ".bin"
             with objects.read_file(digest) as source, media.create_file(name) as sink:
+                require(identify_signature(source.read(512)) == signature, "verified blob signature changed")
+                source.seek(0)
                 require(stream_digest(source, sink=sink) == (size, digest), "verified blob changed")
             entry = _entry(media, name, "media/")
             require((entry["length"], entry["sha256"]) == (size, digest), "copied blob changed")
@@ -114,7 +117,7 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
         require(expected_manifest_sha256 is None or pointer["manifest_sha256"] == expected_manifest_sha256,
                 "selected archive generation changed")
         generation_path = root.path / "generations" / pointer["generation"]
-        result = verify_generation(generation_path, expected_sha256=pointer["manifest_sha256"])
+        result = verify_projection_input(generation_path, expected_sha256=pointer["manifest_sha256"])
         require(result.valid, "source archive failed verification")
         with PrivateDirectory.open(generation_path) as generation, generation.subdirectory("objects") as objects:
             def records():
@@ -127,7 +130,7 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                         require(row["attachment_id"] not in media, "duplicate media reference")
                         media[row["attachment_id"]] = row
             projection = Projection(records, policy, source_complete=result.status == "valid-complete",
-                                    media=media)
+                                    media=media, source_verification="records-and-selected-media")
             with SecureRoot(destination.parent) as parent:
                 require(root.root.identity not in parent.ancestors, "derivative overlaps source archive")
                 if destination.name.casefold() in {name.casefold() for name in parent.listdir()}:
@@ -142,7 +145,7 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                 require(checked.valid, "derivative failed verification")
                 require(_pointer(root) == pointer, "source generation changed")
                 # Reverify the pinned private artifact after projection and copies.
-                require(verify_generation(generation_path,
+                require(verify_projection_input(generation_path,
                                           expected_sha256=pointer["manifest_sha256"]).valid,
                         "source generation changed during export")
                 preflight_destination(root.root, destination)

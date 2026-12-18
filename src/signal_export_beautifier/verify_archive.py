@@ -24,13 +24,14 @@ class Verification:
     reason: str
     manifest_sha256: str | None = None
     manifest: dict[str, Any] | None = None
+    coverage: str = "full"
 
     @property
     def valid(self) -> bool:
         return self.status in {"valid-complete", "valid-incomplete"}
 
 
-def _verify_files(generation, manifest, objects):
+def _verify_files(generation, manifest, objects, *, raw_streams=None):
     require(set(generation.root.listdir()) == {"manifest.json", "canonical.jsonl",
                                                 "media.jsonl", "objects"}, "unexpected generation files")
     expected = {e["path"]: e for e in manifest["files"]}
@@ -40,6 +41,10 @@ def _verify_files(generation, manifest, objects):
     signatures = {}
     for path, entry in expected.items():
         directory, name = (objects, path.split("/")[1]) if path.startswith("objects/") else (generation, path)
+        if directory is objects and raw_streams is not None and name not in raw_streams:
+            # The exact object-name inventory is checked above. Do not open
+            # unrequested media or other raw objects for a scoped projection.
+            continue
         with directory.read_file(name) as stream:
             if directory is objects:
                 signatures[name] = identify_signature(stream.read(512))
@@ -65,7 +70,7 @@ def _verify_spans(objects, streams, records):
     require(next(records, None) is None, "unexpected canonical record")
 
 
-def _verify_records(generation, objects, manifest, streams, source, signatures):
+def _verify_records(generation, objects, manifest, streams, source, signatures, *, full=True):
     with generation.read_file("canonical.jsonl") as stream:
         _verify_spans(objects, streams, iter(read_canonical(stream)))
     with objects.read_file(streams[0].sha256) as metadata, objects.read_file(streams[1].sha256) as main:
@@ -85,16 +90,29 @@ def _verify_records(generation, objects, manifest, streams, source, signatures):
             require(wire(expected) == wire(stored), "canonical semantic mismatch")
             record_counts[stored.disposition] += 1
             for attachment in attachments(expected):
+                stored_media = next(media_rows, None)
                 outcome = media_index.resolve(attachment)
-                require(next(media_rows, None) == outcome, "media resolution mismatch")
+                if not full and outcome["status"] == "resolved":
+                    # A recorded signature is not proof of the current bytes.
+                    # Validate the ledger and consistent signature vocabulary;
+                    # the derivative copier verifies the actual selected blob.
+                    require(isinstance(stored_media, dict), "missing media resolution")
+                    signature = stored_media.get("signature")
+                    require(signature in {"png", "jpeg", "gif", "webp", "pdf", "ogg", "mp3",
+                                          "iso-base-media", "unknown"}, "invalid media signature")
+                    digest = outcome["sha256"]
+                    require(signatures.setdefault(digest, signature) == signature,
+                            "conflicting recorded media signature")
+                    outcome["signature"] = signature
+                require(stored_media == outcome, "media resolution mismatch")
                 media_counts[outcome["status"]] += 1
         require(next(media_rows, None) is None, "unexpected media resolution")
     require(dict(record_counts) == manifest["dispositions"] and
             dict(media_counts) == manifest["media_statuses"], "manifest totals mismatch")
 
 
-def verify_generation(directory: Path, *, expected_sha256: str | None = None) -> Verification:
-    """Full raw/object/semantic verification. Does not establish authorship."""
+def _verify(directory: Path, *, expected_sha256: str | None, full: bool) -> Verification:
+    coverage = "full" if full else "records-and-ledger"
     try:
         with PrivateDirectory.open(directory) as generation:
             with generation.read_file("manifest.json") as stream:
@@ -106,13 +124,31 @@ def verify_generation(directory: Path, *, expected_sha256: str | None = None) ->
             by_name = {e.name: e for e in source}
             streams = [by_name[name] for name in ("metadata.json", "main.jsonl")]
             with generation.subdirectory("objects") as objects:
-                signatures = _verify_files(generation, manifest, objects)
-                _verify_records(generation, objects, manifest, streams, source, signatures)
+                signatures = _verify_files(generation, manifest, objects,
+                                           raw_streams=None if full else {e.sha256 for e in streams})
+                _verify_records(generation, objects, manifest, streams, source, signatures, full=full)
             with generation.read_file("manifest.json") as stream:
                 require(stream.read() == raw, "manifest changed during verification")
             return Verification("valid-complete" if manifest["complete"] else "valid-incomplete",
-                                "verified-private-generation", digest, manifest)
+                                "verified-private-generation" if full else "verified-projection-input",
+                                digest, manifest, coverage)
     except UnsupportedArchive:
-        return Verification("unsupported", "unsupported-archive-contract")
+        return Verification("unsupported", "unsupported-archive-contract", coverage=coverage)
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
-        return Verification("invalid", "integrity-or-access-check-failed")
+        return Verification("invalid", "integrity-or-access-check-failed", coverage=coverage)
+
+
+def verify_generation(directory: Path, *, expected_sha256: str | None = None) -> Verification:
+    """Full raw/object/semantic verification. Does not establish authorship."""
+    return _verify(directory, expected_sha256=expected_sha256, full=True)
+
+
+def verify_projection_input(directory: Path, *, expected_sha256: str) -> Verification:
+    """Verify canonical records, raw record streams and the resolution ledger.
+
+    This is not whole-archive verification. Unrequested object contents are
+    not read. The caller must separately verify every blob it emits.
+    """
+    require(isinstance(expected_sha256, str) and len(expected_sha256) == 64,
+            "pinned manifest digest required for projection")
+    return _verify(directory, expected_sha256=expected_sha256, full=False)

@@ -126,7 +126,10 @@ class Projection:
     """
 
     def __init__(self, records: Callable[[], Iterable[CanonicalRecord]], policy: ProjectionPolicy,
-                 *, source_complete: bool, media: Mapping[str, dict[str, Any]] | None = None):
+                 *, source_complete: bool, media: Mapping[str, dict[str, Any]] | None = None,
+                 source_verification: str = "full"):
+        if source_verification not in {"full", "records-and-selected-media"}:
+            raise ValueError("unknown source verification coverage")
         self._factory = records
         self._redaction = (re.compile("|".join(re.escape(v) for v in sorted(set(policy.redact_literals),
                               key=lambda x: (-len(x), x)))) if policy.redact_literals else None)
@@ -158,6 +161,8 @@ class Projection:
                          "Included media may disclose identities in its contents or metadata."]
                         if policy.include_media else ["This view is not anonymized."]),
         }
+        if source_verification == "records-and-selected-media":
+            self.header["notices"].append("Records and included media verified; other private source objects were not reverified. Run verify on the private archive for full integrity.")
 
     def _replay(self):
         digest = sha256()
