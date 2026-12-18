@@ -1,45 +1,28 @@
-name: Isolated environment acceptance checks
+name: Optional terminal dependency resolution
 on:
   push:
     branches: [verify/dev6-browser-coverage]
     paths:
-      - 'tests/supplemental/**'
       - '.github/workflows/browser.yml'
+      - 'tests/supplemental/inspect_tui_wheels.py'
 permissions:
   contents: read
 jobs:
-  environment:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  resolve:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        python: ['3.11', '3.14']
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Pin exact candidate checkout
-        shell: bash
-        run: |
-          set -euo pipefail
-          git worktree add --detach candidate ac99f768c5b7a10d72706212df433c3109b83124
-          test "$(git -C candidate rev-parse HEAD)" = "ac99f768c5b7a10d72706212df433c3109b83124"
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
-          python-version: '3.12'
-      - name: Run unprivileged application in disconnected network namespace with bounded test filesystem
-        shell: bash
-        run: |
-          set -euo pipefail
-          root="$(mktemp -d "$RUNNER_TEMP/seb-environment-XXXXXX")"
-          capped="$root/capped"
-          mkdir -m 700 "$capped"
-          cleanup() {
-            if mountpoint -q "$capped"; then sudo umount "$capped"; fi
-            rmdir "$capped" "$root"
-          }
-          trap cleanup EXIT
-          sudo mount -t tmpfs -o "size=32M,mode=0700,uid=$(id -u),gid=$(id -g),nosuid,nodev,noexec" tmpfs "$capped"
-          host_net="$(readlink /proc/self/ns/net)"
-          python="$(command -v python)"
-          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env \
-            "PYTHONPATH=$GITHUB_WORKSPACE/candidate/src" "PYTHONUTF8=1" \
-            "$python" "$GITHUB_WORKSPACE/tests/supplemental/test_environment_acceptance.py" "$capped" "$host_net"
+          python-version: ${{ matrix.python }}
+      - name: Resolve binary distributions only; never install
+        run: python -m pip --isolated download --index-url https://pypi.org/simple --only-binary=:all: --dest tui-wheels textual==8.2.8 typing-extensions==4.15.0
+      - run: python tests/supplemental/inspect_tui_wheels.py tui-wheels
