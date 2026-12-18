@@ -10,7 +10,7 @@ from email.parser import BytesParser
 from hashlib import sha256
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 import tomllib
@@ -46,22 +46,32 @@ def locked(path):
     return result
 
 
+def parse_metadata(data):
+    info=BytesParser().parsebytes(data)
+    if not info["Name"] or not info["Version"]:
+        raise ValueError("incomplete distribution metadata")
+    name=re.sub(r"[-_.]+","-",info["Name"]).lower()
+    expression=info.get("License-Expression")
+    classifiers=[s.rsplit("::",1)[-1].strip() for s in info.get_all("Classifier",[])
+                 if s.startswith("License ::")]
+    license_field=info.get("License")
+    licenses={expression} if expression else set(classifiers)
+    if not licenses and license_field and len(license_field)<200:
+        licenses={license_field.strip()}
+    return name,info["Version"],sorted(licenses),info.get_all("Requires-Dist",[])
+
+
 def metadata(path):
     with zipfile.ZipFile(path) as wheel:
         names=[name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]
-        if len(names)!=1:
-            raise ValueError("wheel metadata ambiguous")
-        info=BytesParser().parsebytes(wheel.read(names[0]))
-        name=re.sub(r"[-_.]+","-",info["Name"]).lower()
-        version=info["Version"]
-        expression=info.get("License-Expression")
-        classifiers=[s.rsplit("::",1)[-1].strip() for s in info.get_all("Classifier",[])
-                     if s.startswith("License ::")]
-        license_field=info.get("License")
-        licenses={expression} if expression else set(classifiers)
-        if not licenses and license_field and len(license_field)<200:
-            licenses={license_field.strip()}
-        return name,version,sorted(licenses),info.get_all("Requires-Dist",[])
+        top=[n for n in names if len(PurePosixPath(n).parts)==2]
+        if len(top)!=1 or len(names)!=len(set(names)):
+            raise ValueError("wheel root metadata ambiguous")
+        nested=[]
+        for name in sorted(set(names)-set(top)):
+            data=wheel.read(name)
+            nested.append((name,sha256(data).hexdigest(),parse_metadata(data)))
+        return parse_metadata(wheel.read(top[0])),nested
 
 
 def request_json(url,body=None):
@@ -86,13 +96,16 @@ def main():
     components=[]
     observed=set()
     review=[]
+    queries=set()
+    dependencies=[]
     for path in sorted(wheel_dir.glob("*.whl")):
-        name,version,licenses,requirements=metadata(path)
+        (name,version,licenses,requirements),nested=metadata(path)
         expected,hashes,scope=locks[name]
         digest=sha256(path.read_bytes()).hexdigest()
         if version!=expected or digest not in hashes or name in observed:
             raise ValueError("dependency wheel not in exact lock")
         observed.add(name)
+        queries.add((name,version))
         if not licenses or not set(licenses)<=EXPECTED_LICENSES.get(name,set()):
             review.append({"name":name,"licenses":licenses,"reason":"unreviewed-license-metadata"})
         components.append({"type":"library","bom-ref":f"pkg:pypi/{name}@{version}",
@@ -101,6 +114,24 @@ def main():
                            "licenses":[{"license":{"name":v}} for v in licenses],
                            "properties":[{"name":"seb:dependency-role","value":scope},
                                          {"name":"seb:requires-dist","value":json.dumps(requirements)}]})
+        parent=f"pkg:pypi/{name}@{version}"
+        refs=[]
+        for location,metadata_hash,(vn,vv,vl,vr) in nested:
+            ref=f"{parent}#vendored/{location}"
+            refs.append(ref)
+            queries.add((vn,vv))
+            if not vl or not set(vl)<=EXPECTED_LICENSES.get(vn,set()):
+                review.append({"name":vn,"version":vv,"parent":parent,
+                               "licenses":vl,"reason":"unreviewed-vendored-license-metadata"})
+            components.append({"type":"library","bom-ref":ref,"name":vn,"version":vv,
+                               "purl":f"pkg:pypi/{vn}@{vv}","scope":"excluded",
+                               "licenses":[{"license":{"name":v}} for v in vl],
+                               "properties":[{"name":"seb:dependency-role","value":"vendored-"+scope},
+                                             {"name":"seb:parent-wheel-sha256","value":digest},
+                                             {"name":"seb:metadata-sha256","value":metadata_hash},
+                                             {"name":"seb:requires-dist","value":json.dumps(vr)}]})
+            dependencies.append({"ref":ref,"dependsOn":[]})
+        dependencies.append({"ref":parent,"dependsOn":refs})
     if observed!=locks.keys():
         raise ValueError("incomplete dependency wheel inventory")
     app={"type":"application","bom-ref":f"pkg:pypi/signal-export-beautifier@{VERSION}",
@@ -109,21 +140,21 @@ def main():
          "licenses":[{"license":{"id":"MIT"}}]}
     bom={"bomFormat":"CycloneDX","specVersion":"1.6","version":1,
          "metadata":{"component":app,"properties":[{"name":"seb:runtime-dependencies","value":"none"}]},
-         "components":components,"dependencies":[{"ref":app["bom-ref"],"dependsOn":[]}]}
+         "components":components,"dependencies":[{"ref":app["bom-ref"],"dependsOn":[]}]+dependencies}
     (output/"sbom.cdx.json").write_text(json.dumps(bom,sort_keys=True,indent=2)+"\n",encoding="utf-8")
     print(json.dumps({"sbom":bom},sort_keys=True),flush=True)
-    names=sorted(locks)
+    versions=sorted(queries)
     response=request_json("https://api.osv.dev/v1/querybatch",{"queries":[
-        {"version":locks[name][0],"package":{"name":name,"ecosystem":"PyPI"}} for name in names]})
+        {"version":version,"package":{"name":name,"ecosystem":"PyPI"}} for name,version in versions]})
     results=response.get("results")
-    if not isinstance(results,list) or len(results)!=len(names):
+    if not isinstance(results,list) or len(results)!=len(versions):
         raise ValueError("incomplete vulnerability database response")
     findings=[]
-    for name,result in zip(names,results):
+    for (name,version),result in zip(versions,results):
         for item in result.get("vulns",[]):
-            findings.append({"package":name,"version":locks[name][0],"id":item["id"]})
+            findings.append({"package":name,"version":version,"id":item["id"]})
     report={"database":"OSV PyPI exact-version query","findings":findings,"license_review":review,
-            "scope":"locked Python build/test wheels; runtime dependency set empty",
+            "scope":"locked Python build/test wheels and nested vendored distributions with metadata; runtime dependency set empty",
             "limitations":["Browser binaries and runner toolchain are external test infrastructure.",
                            "GitHub Actions pins are reviewed separately; this is not a source-code vulnerability scan."]}
     (output/"dependency-review.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n",encoding="utf-8")

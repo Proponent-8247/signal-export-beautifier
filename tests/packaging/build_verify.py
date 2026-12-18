@@ -13,6 +13,8 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
+import struct
+import zlib
 import sys
 import tarfile
 import tempfile
@@ -103,28 +105,47 @@ def normalize_wheel(raw,target):
                 output.writestr(info,data)
 
 
+def stored_gzip(data):
+    """RFC 1952 container with fixed-size RFC 1951 stored blocks.
+
+    Build-only encoding: independent of the platform's zlib block splitter.
+    """
+    output=io.BytesIO()
+    output.write(b"\x1f\x8b\x08\x00"+struct.pack("<I",EPOCH)+b"\x00\xff")
+    for start in range(0,max(1,len(data)),65535):
+        chunk=data[start:start+65535]
+        output.write(bytes([int(start+len(chunk)==len(data))]))
+        output.write(struct.pack("<HH",len(chunk),65535^len(chunk)))
+        output.write(chunk)
+    output.write(struct.pack("<II",zlib.crc32(data)&0xffffffff,len(data)&0xffffffff))
+    encoded=output.getvalue()
+    require(gzip.decompress(encoded)==data,"gzip round-trip mismatch")
+    return encoded
+
+
 def normalize_sdist(raw,target):
     """Setuptools' tar metadata is not deterministic; normalize exact members."""
     with tarfile.open(raw,"r:gz") as archive:
         members=archive.getmembers()
         names=[m.name for m in members]
         require(len(names)==len(set(names)),"duplicate sdist member")
-        with target.open("wb") as output, gzip.GzipFile(filename="",mode="wb",fileobj=output,mtime=EPOCH,compresslevel=0) as compressed:
-            with tarfile.open(fileobj=compressed,mode="w",format=tarfile.PAX_FORMAT) as out:
-                for m in sorted(members,key=lambda v:v.name):
-                    valid_name(m.name)
-                    require(m.isdir() or m.isfile(),"unexpected sdist member type")
-                    clean=tarfile.TarInfo(m.name)
-                    clean.type=m.type
-                    data=archive.extractfile(m).read() if m.isfile() else b""
-                    leaf="/".join(PurePosixPath(m.name).parts[1:])
-                    if m.isfile() and (leaf in {"PKG-INFO","setup.cfg"} or ".egg-info/" in leaf):
-                        data=normalize_generated(leaf,data)
-                    clean.size=len(data)
-                    clean.mode=0o755 if m.isdir() else 0o644
-                    clean.mtime=EPOCH
-                    clean.uid=clean.gid=0
-                    out.addfile(clean,io.BytesIO(data) if m.isfile() else None)
+        buffer=io.BytesIO()
+        with tarfile.open(fileobj=buffer,mode="w",format=tarfile.PAX_FORMAT) as out:
+            for m in sorted(members,key=lambda v:v.name):
+                valid_name(m.name)
+                require(m.isdir() or m.isfile(),"unexpected sdist member type")
+                clean=tarfile.TarInfo(m.name)
+                clean.type=m.type
+                data=archive.extractfile(m).read() if m.isfile() else b""
+                leaf="/".join(PurePosixPath(m.name).parts[1:])
+                if m.isfile() and (leaf in {"PKG-INFO","setup.cfg"} or ".egg-info/" in leaf):
+                    data=normalize_generated(leaf,data)
+                clean.size=len(data)
+                clean.mode=0o755 if m.isdir() else 0o644
+                clean.mtime=EPOCH
+                clean.uid=clean.gid=0
+                out.addfile(clean,io.BytesIO(data) if m.isfile() else None)
+        target.write_bytes(stored_gzip(buffer.getvalue()))
 
 
 def inspect_sdist(path):
