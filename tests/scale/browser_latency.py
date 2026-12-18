@@ -56,7 +56,7 @@ def measure(view,count):
                         page.locator("#go").click()
                         wait_rows(rows,100,expected)
                         page_times.append((time.perf_counter()-start)*1000)
-                        max_rows=max(max_rows,rows.count())
+                        max_rows=max(max_rows,page.locator("#messages article.message, #messages .revision").count())
                     result={"engine":engine,"version":browser.version,"samples":len(search),
                             "startup_ms":startup,"search_p95_ms":p95(search),
                             "page_p95_ms":p95(page_times),"max_message_rows":max_rows,

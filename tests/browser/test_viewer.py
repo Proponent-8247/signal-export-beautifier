@@ -40,6 +40,9 @@ class OfflineViewerTests(unittest.TestCase):
         media=source/"files"/digest[:2]
         media.mkdir(parents=True)
         (media/(digest+".html")).write_bytes(active)
+        def revision(stamp,body):
+            return {"chatId":"2","authorId":"1","dateSent":str(stamp),"outgoing":{},
+                    "standardMessage":{"text":{"body":body}}}
         for i in range(300):
             body = f"test {i:03d}"
             if i == 299:
@@ -51,8 +54,17 @@ class OfflineViewerTests(unittest.TestCase):
             if i==10:
                 record["revisions"]=[{"chatId":"2","authorId":"1","dateSent":"1699999999000","outgoing":{},
                     "standardMessage":{"text":{"body":"old revision target"}}}]
+            if i==11:
+                record["revisions"]=[revision(1699999990000+j,f"history revision {j:03d}")
+                                     for j in range(650)]
+                record["revisions"][-1]["revisions"]=[revision(1699999989000,"late nested revision")]
+            if i==12:
+                record["revisions"]=[revision(1699999970000+j,f"second history {j:03d}")
+                                     for j in range(201)]
             if i==200:
                 record["standardMessage"]["quote"]={"authorId":"1","targetSentTimestamp":"1699999999000"}
+            if i==201:
+                record["standardMessage"]["quote"]={"authorId":"1","targetSentTimestamp":"1699999989000"}
             if i==20:
                 del record["standardMessage"]
                 record["updateMessage"]={"individualCall":{"type":"VIDEO_CALL","direction":"OUTGOING",
@@ -96,7 +108,22 @@ class OfflineViewerTests(unittest.TestCase):
         expect(messages).to_have_count(100, timeout=15000)
         expect(page.locator("#results")).to_contain_text("300 matching messages")
         expect(messages.first.locator(".body")).to_have_text("test 000")
+        # Large histories remain fully accessible without unbounded message DOM.
+        first=messages.nth(11)
+        second=messages.nth(12)
+        first.get_by_text("Revision history",exact=True).click()
+        expect(first.locator(".revision")).to_have_count(100)
+        expect(page.locator("#messages article.message, #messages .revision")).to_have_count(200)
+        first.get_by_role("button",name="Next revisions").click()
+        expect(first.locator(".revision").first.locator(".body")).to_have_text("history revision 100")
+        first.get_by_role("button",name="Previous revisions").click()
+        expect(first.locator(".revision").first.locator(".body")).to_have_text("history revision 000")
+        second.get_by_text("Revision history",exact=True).click()
+        expect(first.locator(".revision")).to_have_count(0)
+        expect(second.locator(".revision")).to_have_count(100)
+        expect(page.locator("#messages article.message, #messages .revision")).to_have_count(200)
         page.locator("#next").click()
+        expect(page.locator("#messages .revision")).to_have_count(0)
         expect(messages.first.locator(".body")).to_have_text("test 100")
         page.locator("#next").click()
         expect(messages.last.locator(".body")).to_contain_text("test 299")
@@ -153,6 +180,15 @@ class OfflineViewerTests(unittest.TestCase):
         expect(messages).to_have_count(1)
         messages.first.get_by_role("button",name="Jump to quoted message").click()
         expect(page.locator(".revision.highlight")).to_contain_text("old revision target")
+        page.locator("#clear").click()
+        page.locator("#query").fill("test 201")
+        page.locator("#apply").click()
+        expect(messages).to_have_count(1)
+        messages.first.get_by_role("button",name="Jump to quoted message").click()
+        expect(page.locator(".revision.highlight")).to_contain_text("late nested revision")
+        expect(page.locator(".revision.highlight")).to_contain_text("depth 2")
+        expect(page.locator("#messages .revision")).to_have_count(51)
+        expect(page.locator("#messages article.message, #messages .revision")).to_have_count(151)
         page.locator("#clear").click()
         page.locator("#from-date").fill("2021-12-31")
         page.locator("#to-date").fill("2021-12-31")

@@ -13,7 +13,7 @@
   }
   const cache = new Map();
   let loadQueue = Promise.resolve();
-  let matches = [], page = 0, epoch = 0, formatter, dayFormatter;
+  let matches = [], page = 0, epoch = 0, formatter, dayFormatter, closeHistory = null;
   const text = (tag, value, cls) => {
     const node = document.createElement(tag);
     node.textContent = value == null ? "" : String(value);
@@ -75,8 +75,70 @@
       parent.append(link,text("br",""));
     } else parent.append(text("p",attachment.label+" — "+attachment.state,"time"));
   }
-  function contains(m,id) {
-    return m.id===id||m.revisions.some(r=>contains(r,id));
+  function revisionOrder(root) {
+    const ordered=[], pending=[];
+    const push=(items,depth)=>{
+      for(let i=items.length-1;i>=0;i--)pending.push({item:items[i],depth});
+    };
+    push(root.revisions,1);
+    while(pending.length) {
+      const entry=pending.pop();
+      ordered.push(entry);
+      push(entry.item.revisions,entry.depth+1);
+    }
+    return ordered;
+  }
+  function history(node,m,highlight) {
+    const details=document.createElement("details");
+    details.append(text("summary","Revision history"));
+    const panel=document.createElement("div"), nav=document.createElement("nav");
+    nav.setAttribute("aria-label","Revision pages");
+    const previous=text("button","Previous revisions"), next=text("button","Next revisions");
+    previous.type=next.type="button";
+    const status=text("span","");
+    status.setAttribute("role","status");
+    nav.append(previous,status,next);
+    const cards=document.createElement("div");
+    details.append(panel);
+    let ordered=null, historyPage=0;
+    const close=()=>{
+      details.open=false;
+      cards.replaceChildren();
+      panel.replaceChildren();
+      ordered=null;
+      if(closeHistory===close)closeHistory=null;
+    };
+    function show(index) {
+      if(closeHistory&&closeHistory!==close)closeHistory();
+      closeHistory=close;
+      if(!ordered)ordered=revisionOrder(m);
+      historyPage=index;
+      const start=index*pageSize, pages=Math.ceil(ordered.length/pageSize);
+      previous.disabled=index===0;
+      next.disabled=index+1>=pages;
+      status.textContent=ordered.length+" revisions · Page "+(index+1)+" of "+pages;
+      const fragment=document.createDocumentFragment();
+      ordered.slice(start,start+pageSize).forEach(({item,depth},i)=>{
+        const card=message(item,true);
+        card.prepend(text("div","Revision "+(start+i+1)+" · depth "+depth,"variant"));
+        fragment.append(card);
+      });
+      cards.replaceChildren(fragment);
+      if(!panel.children.length)panel.append(nav,cards);
+    }
+    previous.addEventListener("click",()=>show(historyPage-1));
+    next.addEventListener("click",()=>show(historyPage+1));
+    details.addEventListener("toggle",()=>{
+      if(!details.isConnected)return;
+      if(details.open){if(closeHistory!==close)show(0);}
+      else close();
+    });
+    if(highlight&&highlight!==m.id&&location.get(highlight)?.id===m.id) {
+      ordered=revisionOrder(m);
+      const index=ordered.findIndex(entry=>entry.item.id===highlight);
+      if(index>=0){details.open=true;show(Math.floor(index/pageSize));}
+    }
+    node.append(details);
   }
   function message(m,revision=false,highlight=null) {
     const node=document.createElement(revision?"div":"article");
@@ -122,13 +184,7 @@
       for(const d of m.delivery)info.append(text("p",sender(d.recipient_id)+": "+(d.state||"Unknown")));
       node.append(info);
     }
-    if(m.revisions.length) {
-      const info=document.createElement("details");info.append(text("summary",m.revisions.length+" revisions"));
-      const expand=()=>{if(info.children.length===1)for(const r of m.revisions)info.append(message(r,true,highlight));};
-      info.addEventListener("toggle",()=>{if(info.open)expand();});
-      if(highlight&&m.revisions.some(r=>contains(r,highlight))){expand();info.open=true;}
-      node.append(info);
-    }
+    if(!revision&&m.revisions.length)history(node,m,highlight);
     return node;
   }
   function updateNav() {
@@ -138,7 +194,7 @@
     el("results").textContent=matches.length+" matching messages · Page "+(page+1)+" of "+pages;
   }
   async function render(highlight=null) {
-    const token=++epoch;rows.replaceChildren();updateNav();
+    const token=++epoch;if(closeHistory)closeHistory();rows.replaceChildren();updateNav();
     const slice=matches.slice(page*pageSize,(page+1)*pageSize);
     const fragment=document.createDocumentFragment();
     let priorDay=null;
