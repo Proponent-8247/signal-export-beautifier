@@ -8,6 +8,19 @@ def p95(samples):
     return sorted(samples)[math.ceil(0.95*len(samples))-1]
 
 
+def wait_rows(rows, count, first=None, timeout=15):
+    # Locator queries run without the page-side eval used by wait_for_function,
+    # which Firefox can reject under the production CSP. Measure observation
+    # latency, including automation round trips, rather than disabling CSP.
+    deadline=time.perf_counter()+timeout
+    while time.perf_counter()<deadline:
+        if rows.count()==count:
+            if first is None or rows.first.locator(".body").all_text_contents()==[first]:
+                return
+        time.sleep(0.005)
+    raise AssertionError(f"Expected {count} rendered message rows and matching first body")
+
+
 def measure(view,count):
     if count<10000:
         raise ValueError("latency workload requires at least 10000 messages")
@@ -20,7 +33,8 @@ def measure(view,count):
                     page.on("pageerror",lambda error:errors.append(str(error)))
                     start=time.perf_counter()
                     page.goto((view/"export.html").as_uri())
-                    page.wait_for_function("document.querySelectorAll('#messages article.message').length === 100")
+                    rows=page.locator("#messages article.message")
+                    wait_rows(rows,100,"Synthetic record 000000000")
                     startup=(time.perf_counter()-start)*1000
                     search,page_times=[],[]
                     max_rows=0
@@ -30,19 +44,19 @@ def measure(view,count):
                         value=f"Synthetic record {target:09d}"
                         page.locator("#query").fill(value)
                         start=time.perf_counter()
-                        page.locator("#apply").evaluate("(button)=>button.click()")
-                        page.wait_for_function("(value)=>document.querySelectorAll('#messages article.message').length===1 && document.querySelector('#messages .body')?.textContent===value",arg=value,polling="raf")
+                        page.locator("#apply").click()
+                        wait_rows(rows,1,value)
                         search.append((time.perf_counter()-start)*1000)
-                        page.locator("#clear").evaluate("(button)=>button.click()")
-                        page.wait_for_function("document.querySelectorAll('#messages article.message').length===100",polling="raf")
+                        page.locator("#clear").click()
+                        wait_rows(rows,100,"Synthetic record 000000000")
                         index=min(count//100-1,(n*47+3)%(count//100))
                         page.locator("#page").fill(str(index+1))
                         expected=f"Synthetic record {index*100:09d}"
                         start=time.perf_counter()
-                        page.locator("#go").evaluate("(button)=>button.click()")
-                        page.wait_for_function("(value)=>document.querySelectorAll('#messages article.message').length===100 && document.querySelector('#messages .body')?.textContent===value",arg=expected,polling="raf")
+                        page.locator("#go").click()
+                        wait_rows(rows,100,expected)
                         page_times.append((time.perf_counter()-start)*1000)
-                        max_rows=max(max_rows,page.locator("#messages article.message").count())
+                        max_rows=max(max_rows,rows.count())
                     result={"engine":engine,"version":browser.version,"samples":len(search),
                             "startup_ms":startup,"search_p95_ms":p95(search),
                             "page_p95_ms":p95(page_times),"max_message_rows":max_rows,
