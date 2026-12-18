@@ -117,6 +117,15 @@ class SecureRoot:
             except (FileNotFoundError, UnsafePathError):
                 raise SourceChangedError("source path changed during read") from None
 
+    def entry_type(self, name: str) -> str:
+        parts = relative_parts(name)
+        try:
+            with self._open(parts, True):
+                return "directory"
+        except UnsafePathError:
+            with self._open(parts, False):
+                return "file"
+
     def listdir(self, name: str | None = None) -> tuple[str, ...]:
         parts = () if name is None else relative_parts(name)
         with self._open(parts, True) as handle:
