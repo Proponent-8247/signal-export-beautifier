@@ -8,7 +8,7 @@ The package matrix builds in isolated source trees, verifies the explicit payloa
 
 ## Preview compatibility
 
-Development versions are not production archive formats. A change to the canonical interpretation or wire contract increments the preview application version and invalidates reuse. Prior preview generations are preserved, not overwritten or silently migrated; rebuild from the original verified source to a new archive root. Unknown application/adapter/schema versions are rejected explicitly.
+Development versions are not production archive formats. A change to canonical interpretation, media signature vocabulary, wire contracts or verifier-pinned viewer assets increments the preview application version and invalidates reuse. Prior preview generations are preserved, not overwritten or silently migrated; rebuild from the original verified source to a new archive root. Unknown application/adapter/schema versions are rejected explicitly.
 
 ## Exact-candidate verification
 

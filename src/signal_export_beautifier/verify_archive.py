@@ -99,7 +99,7 @@ def _verify_records(generation, objects, manifest, streams, source, signatures, 
                     require(isinstance(stored_media, dict), "missing media resolution")
                     signature = stored_media.get("signature")
                     require(signature in {"png", "jpeg", "gif", "webp", "pdf", "ogg", "mp3",
-                                          "iso-base-media", "unknown"}, "invalid media signature")
+                                          "iso-base-media", "wav", "ebml", "unknown"}, "invalid media signature")
                     digest = outcome["sha256"]
                     require(signatures.setdefault(digest, signature) == signature,
                             "conflicting recorded media signature")

@@ -13,7 +13,7 @@
   }
   const cache = new Map();
   let loadQueue = Promise.resolve();
-  let matches = [], page = 0, epoch = 0, formatter, dayFormatter, closeHistory = null;
+  let matches = [], page = 0, epoch = 0, formatter, dayFormatter, closeHistory = null, closePreview = null;
   const text = (tag, value, cls) => {
     const node = document.createElement(tag);
     node.textContent = value == null ? "" : String(value);
@@ -67,12 +67,61 @@
     if(cache.size>12)cache.delete(cache.keys().next().value);
     return job;
   }
+  const previewTags = new Map([
+    ["png","img"], ["jpeg","img"], ["gif","img"], ["webp","img"],
+    ["mp3","audio"], ["ogg","audio"], ["wav","audio"],
+    ["iso-base-media","video"], ["ebml","video"]
+  ]);
+  function preview(parent, attachment, url, tag) {
+    const button=text("button","Preview "+attachment.label);
+    button.type="button";
+    button.setAttribute("aria-expanded","false");
+    const panel=document.createElement("div");
+    panel.className="media-preview";
+    panel.setAttribute("aria-live","polite");
+    const reset=()=>{
+      const element=panel.firstElementChild;
+      if(element && element instanceof HTMLMediaElement) {
+        element.pause(); element.removeAttribute("src"); element.load();
+      }else if(element && element instanceof HTMLImageElement)element.removeAttribute("src");
+      panel.replaceChildren();
+      button.textContent="Preview "+attachment.label;
+      button.setAttribute("aria-expanded","false");
+      if(closePreview===reset)closePreview=null;
+    };
+    button.addEventListener("click",()=>{
+      if(closePreview===reset){reset();return;}
+      if(closePreview)closePreview();
+      closePreview=reset;
+      const element=document.createElement(tag);
+      if(tag==="img"){element.alt=attachment.label;element.decoding="async";}
+      else {
+        element.controls=true;
+        element.preload="metadata";
+        element.autoplay=false;
+        element.setAttribute("aria-label",attachment.label);
+        if(tag==="video")element.playsInline=true;
+      }
+      element.addEventListener("error",()=>{
+        if(closePreview!==reset || panel.firstElementChild!==element)return;
+        reset();
+        panel.append(text("p","Inline preview unavailable; download the original attachment.","warning"));
+      },{once:true});
+      button.textContent="Close preview";
+      button.setAttribute("aria-expanded","true");
+      panel.replaceChildren(element);
+      element.src=url;
+    });
+    parent.append(button,panel);
+  }
   function download(parent,attachment) {
     const blob=attachment.blob;
     if(attachment.state==="resolved"&&blob&&typeof blob.sha256==="string"&&/^[0-9a-f]{64}$/.test(blob.sha256)) {
       const link=text("a",attachment.label+" ("+blob.size+" bytes; download)");
       link.href="media/"+blob.sha256+".bin"; link.download=blob.sha256+".bin";
       parent.append(link,text("br",""));
+      const tag=previewTags.get(blob.signature);
+      if(tag)preview(parent,attachment,link.getAttribute("href"),tag);
     } else parent.append(text("p",attachment.label+" — "+attachment.state,"time"));
   }
   function revisionOrder(root) {
@@ -103,6 +152,7 @@
     let ordered=null, historyPage=0;
     const close=()=>{
       details.open=false;
+      if(closePreview)closePreview();
       cards.replaceChildren();
       panel.replaceChildren();
       ordered=null;
@@ -123,6 +173,7 @@
         card.prepend(text("div","Revision "+(start+i+1)+" · depth "+depth,"variant"));
         fragment.append(card);
       });
+      if(closePreview)closePreview();
       cards.replaceChildren(fragment);
       if(!panel.children.length)panel.append(nav,cards);
     }
@@ -194,7 +245,7 @@
     el("results").textContent=matches.length+" matching messages · Page "+(page+1)+" of "+pages;
   }
   async function render(highlight=null) {
-    const token=++epoch;if(closeHistory)closeHistory();rows.replaceChildren();updateNav();
+    const token=++epoch;if(closePreview)closePreview();if(closeHistory)closeHistory();rows.replaceChildren();updateNav();
     const slice=matches.slice(page*pageSize,(page+1)*pageSize);
     const fragment=document.createDocumentFragment();
     let priorDay=null;

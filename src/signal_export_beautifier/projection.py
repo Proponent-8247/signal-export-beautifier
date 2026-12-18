@@ -19,7 +19,7 @@ KNOWN_VARIANTS = {"standardMessage", "contactMessage", "stickerMessage",
 EVENT_TYPES = {"simpleUpdate", "groupChange", "expirationTimerChange", "profileChange",
                "threadMerge", "sessionSwitchover", "individualCall", "groupCall",
                "learnedProfileChange", "pollTerminate", "pinMessage", "adminDeletedMessage"}
-SIGNATURES = {"png", "jpeg", "gif", "webp", "pdf", "ogg", "mp3", "iso-base-media", "unknown"}
+SIGNATURES = {"png", "jpeg", "gif", "webp", "pdf", "ogg", "mp3", "iso-base-media", "wav", "ebml", "unknown"}
 
 
 class IncompleteProjection(ValueError):

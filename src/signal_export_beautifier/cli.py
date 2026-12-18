@@ -140,7 +140,7 @@ def build_arg_parser():
     selection.add_argument("--chat",action="append",help="Stable ID from list; repeat to select multiple")
     selection.add_argument("--all-chats",action="store_true",help="Explicitly select every interpreted conversation")
     media=p.add_mutually_exclusive_group()
-    media.add_argument("--include-media",action="store_true",help="Include verified inert attachment downloads")
+    media.add_argument("--include-media",action="store_true",help="Include verified downloads and supported inline media previews")
     media.add_argument("--no-media",action="store_true",help="Exclude all media (default)")
     owner=p.add_mutually_exclusive_group()
     owner.add_argument("--hide-owner",action="store_true",help="Use generic owner label (default)")

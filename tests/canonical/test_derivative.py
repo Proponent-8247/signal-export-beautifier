@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from pathlib import Path
 import shutil
 import tempfile
@@ -8,6 +9,7 @@ from signal_export_beautifier.derivative import export_bundle
 from signal_export_beautifier.generation import build_archive
 from signal_export_beautifier.projection import ProjectionPolicy
 from signal_export_beautifier.verify_derivative import verify_derivative
+from signal_export_beautifier.manifest import wire
 from test_generation import fixture, row
 
 
@@ -71,6 +73,27 @@ class DerivativeTests(unittest.TestCase):
         self.assertFalse((self.destination/"export.html").exists())
         (self.destination/"messages.jsonl").write_bytes(b"{}\n")
         self.assertEqual(verify_derivative(self.destination).status,"invalid")
+
+    def test_rehashed_derivative_with_false_media_signature_is_invalid(self):
+        result=export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,),include_media=True),
+                             formats=("jsonl",))
+        self.assertEqual(result.status,"valid-complete")
+        path=self.destination/"messages.jsonl"
+        messages=[json.loads(line) for line in path.read_bytes().splitlines()]
+        blob=messages[0]["attachments"][0]["blob"]
+        self.assertEqual(blob["signature"],"png")
+        blob["signature"]="jpeg"
+        altered=b"".join(wire(message) for message in messages)
+        path.write_bytes(altered)
+        manifest_path=self.destination/"manifest.json"
+        manifest=json.loads(manifest_path.read_bytes())
+        for entry in manifest["files"]:
+            if entry["path"]=="messages.jsonl":
+                entry.update(length=len(altered),sha256=sha256(altered).hexdigest())
+        manifest_path.write_bytes(wire(manifest))
+        result=verify_derivative(self.destination)
+        self.assertEqual(result.status,"invalid")
+        self.assertIn("referenced media signature mismatch",result.reason)
 
     def test_fault_no_publication(self):
         def fault(stage):

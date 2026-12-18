@@ -17,6 +17,7 @@ from .manifest import (InvalidArchive, UnsupportedArchive, digest_string, keys, 
                        parse_wire, read_rows, require, wire)
 from .private_workspace import PrivateDirectory
 from .verify_archive import Verification
+from .verified_media import identify_signature
 
 _ID = {kind: re.compile(kind + r"-[1-9][0-9]*\Z")
        for kind in ("chat", "message", "recipient")}
@@ -113,9 +114,10 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
             require(header["media_included"], "media not opted in")
             b=a["blob"]; keys(b,{"sha256","size","signature"})
             require(digest_string(b["sha256"]) and nonnegative(b["size"]) and
-                    b["signature"] in {"png","jpeg","gif","webp","pdf","ogg","mp3","iso-base-media","unknown"},
+                    b["signature"] in {"png","jpeg","gif","webp","pdf","ogg","mp3","iso-base-media","wav","ebml","unknown"},
                     "invalid blob metadata")
-            require(blobs.setdefault(b["sha256"],b["size"])==b["size"], "conflicting blob sizes")
+            metadata = (b["size"], b["signature"])
+            require(blobs.setdefault(b["sha256"],metadata)==metadata, "conflicting blob metadata")
         else:
             require(a["blob"] is None, "unresolved blob reference")
     q=row["quote"]
@@ -244,9 +246,13 @@ def verify_derivative(path: Path, *, expected_sha256=None) -> Verification:
                 if media:
                     require(set(media.root.listdir())=={n.split("/")[1] for n in inventory if n.startswith("media/")},
                             "unexpected derivative media")
+                signatures={}
                 for name,entry in inventory.items():
                     directory,leaf=(media,name.split("/")[1]) if name.startswith("media/") else (root,name)
                     with directory.read_file(leaf) as stream:
+                        if name.startswith("media/"):
+                            signatures[name]=identify_signature(stream.read(512))
+                            stream.seek(0)
                         require(stream_digest(stream)==(entry["length"],entry["sha256"]),"derivative payload hash mismatch")
                 expected=set()
                 meta=parse_wire(_read(root,"view.json")) if jsonl else None
@@ -290,10 +296,11 @@ def verify_derivative(path: Path, *, expected_sha256=None) -> Verification:
                     for row in json_rows:validate(row)
                 if json_rows is not None:require(next(json_rows,None) is None,"extra JSONL records")
                 require(all(totals[chat]==count for chat,count in chats.items()) and refs<=ids,"scope totals or quote closure mismatch")
-                for blob,size in blobs.items():
+                for blob,(size,signature) in blobs.items():
                     name=f"media/{blob}.bin";expected.add(name)
                     require(name in inventory and inventory[name]["sha256"]==blob and inventory[name]["length"]==size,
                             "missing referenced media")
+                    require(signatures[name]==signature,"referenced media signature mismatch")
                 require(expected==set(inventory),"derivative inventory closure mismatch")
             require(_read(root,"manifest.json")==raw,"manifest changed")
             return Verification("valid-complete" if header["complete"] else "valid-incomplete","verified-scoped-derivative",digest,manifest)

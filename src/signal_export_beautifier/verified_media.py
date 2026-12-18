@@ -47,6 +47,10 @@ def identify_signature(prefix: bytes) -> str:
         return "gif"
     if prefix.startswith(b"RIFF") and prefix[8:12] == b"WEBP":
         return "webp"
+    if prefix.startswith(b"RIFF") and prefix[8:12] == b"WAVE":
+        return "wav"
+    if prefix.startswith(b"\x1a\x45\xdf\xa3"):
+        return "ebml"
     if prefix.startswith(b"%PDF-"):
         return "pdf"
     if prefix.startswith(b"OggS"):

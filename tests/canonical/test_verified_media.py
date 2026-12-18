@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 from signal_export_beautifier.acquisition import snapshot, copy_inventory_file, verify_snapshot
 from signal_export_beautifier.canonical import SourceChangedError
-from signal_export_beautifier.verified_media import resolve_media
+from signal_export_beautifier.verified_media import identify_signature, resolve_media
 from signal_export_beautifier.securefs import SecureRoot
 
 
@@ -29,6 +29,13 @@ class VerifiedMediaTests(unittest.TestCase):
         self.attachment = {"plaintext_hash": base64.b64encode(bytes.fromhex(self.digest)).decode(),
                            "declared_size": len(self.data), "name": "untrusted-name.html",
                            "mime": "text/html"}
+
+    def test_passive_container_signature_evidence(self):
+        self.assertEqual(identify_signature(b"RIFF"+b"\x00"*4+b"WAVE"),"wav")
+        self.assertEqual(identify_signature(b"\x1a\x45\xdf\xa3"+b"synthetic"),"ebml")
+        self.assertEqual(identify_signature(b"<svg onload='active()'/>"),"unknown")
+        self.assertEqual(identify_signature(b"<html><script>active()</script>"),"unknown")
+        self.assertEqual(identify_signature(b"%PDF-1.7"),"pdf")
 
     def test_digest_size_and_copy_verified(self):
         with SecureRoot(self.path) as root:
