@@ -127,6 +127,50 @@ class PrivateWindows:
         finally:
             self.api.k.LocalFree(sd)
 
+    def verify_parent(self, handle):
+        """Conservative DACL check for directory mutation authority.
+
+        User, SYSTEM and built-in Administrators are trusted local principals.
+        Inherit-only ACEs do not grant access to this parent; child creation
+        supplies its own protected descriptor. Unknown effective ACE types
+        fail closed, rather than attempting to interpret conditional ACLs.
+        """
+        self.api.validate(handle, True)
+        owner, dacl, sd = C.c_void_p(), C.c_void_p(), C.c_void_p()
+        error = self.a.GetSecurityInfo(handle, 1, 5, C.byref(owner), None,
+                                       C.byref(dacl), None, C.byref(sd))
+        if error:
+            raise C.WinError(error)
+        try:
+            trusted = self.allowed | {"S-1-5-32-544"}
+            if self._sid(owner) not in trusted or not dacl.value:
+                raise OSError("destination parent ownership or DACL not assured")
+            control, revision = W.WORD(), W.DWORD()
+            if not self.a.GetSecurityDescriptorControl(sd,C.byref(control),C.byref(revision)):
+                raise C.WinError(C.get_last_error())
+            if not control.value & 4:
+                raise OSError("destination parent DACL absent")
+            acl=C.cast(dacl,C.POINTER(_Acl)).contents
+            # Add file/subdirectory, write EA/attributes, delete child,
+            # DELETE, WRITE_DAC, WRITE_OWNER, and generic write/all.
+            mutation=0x2|0x4|0x10|0x40|0x100|0x10000|0x40000|0x80000|0x40000000|0x10000000
+            for index in range(acl.count):
+                ace=C.c_void_p()
+                if not self.a.GetAce(dacl,index,C.byref(ace)):
+                    raise C.WinError(C.get_last_error())
+                raw=C.string_at(ace,8)
+                if raw[1] & 8:  # INHERIT_ONLY_ACE
+                    continue
+                if raw[0]==1:  # ACCESS_DENIED_ACE does not grant rights.
+                    continue
+                if raw[0]!=0:
+                    raise OSError("destination parent ACL type unsupported")
+                rights=int.from_bytes(raw[4:8],"little")
+                if rights & mutation and self._sid(ace.value+8) not in trusted:
+                    raise OSError("destination parent writable by other principals")
+        finally:
+            self.api.k.LocalFree(sd)
+
     def _open(self, parent, name, *, directory, access, disposition, share, sd=None):
         portable_component(name)
         encoded = name.encode("utf-16-le")
@@ -176,11 +220,13 @@ class PrivateWindows:
         import msvcrt
         return self.verify(msvcrt.get_osfhandle(stream.fileno()), False)
 
-    def rename(self, parent, old, new, *, replace, directory=False):
+    def rename(self, parent, old, new, *, replace, directory=False, expected_identity=None):
         portable_component(new)
         handle = self._open(parent, old, directory=directory, access=0x00130080,
                             disposition=1, share=3)
         try:
+            if expected_identity is not None and self.verify(handle,directory)!=expected_identity:
+                raise OSError("publication source identity changed")
             encoded = new.encode("utf-16-le")
             offset = _Rename.name.offset
             buffer = C.create_string_buffer(max(C.sizeof(_Rename), offset+len(encoded)))

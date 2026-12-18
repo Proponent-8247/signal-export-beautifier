@@ -30,6 +30,18 @@ def _root_handle(root):
     return root._backend.root.fd
 
 
+def _check_destination_parent(parent):
+    """Refuse an untrusted parent at both staging and publication."""
+    parent.verify_root()
+    handle = _root_handle(parent)
+    if sys.platform == "win32":
+        _native(parent).verify_parent(handle)
+    else:
+        info = os.fstat(handle)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
+            raise UnsafePathError("destination parent writable by other principals")
+
+
 class PrivateDirectory:
     """A verified owner-only directory. Creation is exclusive; no adoption."""
 
@@ -48,14 +60,11 @@ class PrivateDirectory:
     @classmethod
     def create(cls, parent: SecureRoot, name: str):
         portable_component(name)
-        parent.verify_root()
+        _check_destination_parent(parent)
         parent_handle = _root_handle(parent)
         if sys.platform == "win32":
             identity = _native(parent).create_directory(parent_handle, name)
         else:
-            info = os.fstat(parent_handle)
-            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
-                raise UnsafePathError("destination parent writable by other principals")
             os.mkdir(name, 0o700, dir_fd=parent_handle)
             with parent._open((name,), True) as handle:
                 _private_stat(os.fstat(handle.fd), True)
@@ -234,7 +243,7 @@ def publish_directory(parent: SecureRoot, old: str, new: str, identity) -> None:
     portable_component(new)
     if old.casefold() == new.casefold():
         raise ValueError("distinct names required")
-    parent.verify_root()
+    _check_destination_parent(parent)
     if new.casefold() in {name.casefold() for name in parent.listdir()}:
         raise FileExistsError("destination already exists")
     with PrivateDirectory.open(parent.path / old) as candidate:
@@ -242,7 +251,8 @@ def publish_directory(parent: SecureRoot, old: str, new: str, identity) -> None:
             raise UnsafePathError("staged directory identity changed")
     handle = _root_handle(parent)
     if sys.platform == "win32":
-        _native(parent).rename(handle, old, new, replace=False, directory=True)
+        _native(parent).rename(handle, old, new, replace=False, directory=True,
+                               expected_identity=identity)
     else:
         _rename_noreplace(handle, old, new)
         fd = parent._backend.root._read_fd()
