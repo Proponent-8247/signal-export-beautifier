@@ -58,3 +58,5 @@ The source package separates source acquisition, canonical records and relations
 ### Destination parent permissions
 
 Create archives and derivatives under a directory you control. On Linux the immediate parent must be owned by the current user and not group/world writable. On Windows the immediate parent must have a verifiable DACL with directory-mutation rights limited to the current user, SYSTEM and built-in Administrators. Shared or broadly writable temporary directories are refused; use a dedicated protected directory instead. Existing source permissions are not modified.
+
+`build` and `export` accept `--progress` for phase-only progress on stderr; stdout remains machine-readable JSON. The phase output does not include source paths, identities, message content, or private cache keys.

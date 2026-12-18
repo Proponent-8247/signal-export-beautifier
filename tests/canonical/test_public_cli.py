@@ -59,3 +59,18 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.call("build","-i",self.source,"-o",self.archive,
                                    "--expect-source-sha256","0"*64)[0],1)
         self.assertFalse(self.archive.exists())
+
+    def test_progress_keeps_json_stdout_and_does_not_disclose_paths(self):
+        fixture(self.source)
+        status,built,progress=self.call("build","-i",self.source,"-o",self.archive,"--progress")
+        self.assertEqual(status,0)
+        self.assertIn("Progress: inventory-frozen",progress)
+        self.assertIn("Progress: candidate-verified",progress)
+        self.assertNotIn(str(self.base),progress)
+        status,exported,progress=self.call("export","-i",self.archive,"-o",self.view,
+                                           "--all-chats","--progress")
+        self.assertEqual(status,0)
+        self.assertIn("Progress: source-verified",progress)
+        self.assertIn("Progress: derivative-verified",progress)
+        self.assertNotIn(str(self.base),progress)
+        self.assertEqual(exported["status"],"valid-complete")

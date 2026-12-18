@@ -32,6 +32,14 @@ def _print(value):
     print(canonical_json(value))
 
 
+def _progress(enabled):
+    # Stage names are fixed internal labels, never paths, identities or text.
+    def report(stage):
+        if enabled:
+            print("Progress: " + stage, file=sys.stderr, flush=True)
+    return report
+
+
 def _status(result):
     _print({"status": result.status, "reason": result.reason,
             "manifest_sha256": result.manifest_sha256})
@@ -120,12 +128,14 @@ def build_arg_parser():
     source(p);output(p)
     p=command("build","Publish a private generation, preserving all raw source bytes")
     source(p);output(p);best(p)
+    p.add_argument("--progress",action="store_true",help="Emit non-sensitive phase progress to stderr")
     p.add_argument("--expect-source-sha256",help="Require the full source digest from plan before writing")
     p.add_argument("--reuse-verified",action="store_true",help="Reuse an unchanged fully reverified generation")
     p=command("list","List stable private conversation IDs and counts")
     source(p);expected(p)
     p=command("export","Publish a new portable scoped derivative")
     source(p);output(p);best(p);expected(p)
+    p.add_argument("--progress",action="store_true",help="Emit non-sensitive phase progress to stderr")
     selection=p.add_mutually_exclusive_group(required=True)
     selection.add_argument("--chat",action="append",help="Stable ID from list; repeat to select multiple")
     selection.add_argument("--all-chats",action="store_true",help="Explicitly select every interpreted conversation")
@@ -167,7 +177,8 @@ def main(argv=None):
             return 0 if report["interpretation_complete_before_media"] else 3
         if args.command=="build":
             generation,result=build_archive(args.input,args.output,best_effort=args.best_effort,
-                                            expected_source_sha256=args.expect_source_sha256, reuse_verified=args.reuse_verified)
+                                            expected_source_sha256=args.expect_source_sha256, reuse_verified=args.reuse_verified,
+                                            fault=_progress(args.progress))
             _print({"generation":generation,"status":result.status,"manifest_sha256":result.manifest_sha256})
             return EXIT[result.status]
         if args.command=="list":
@@ -183,7 +194,7 @@ def main(argv=None):
                                     best_effort=args.best_effort)
             formats=("html","jsonl") if args.format=="both" else (args.format,)
             return _status(export_bundle(args.input,args.output,policy,formats=formats,
-                                         expected_manifest_sha256=result.manifest_sha256))
+                                         expected_manifest_sha256=result.manifest_sha256, fault=_progress(args.progress)))
         if args.command=="verify":
             with SecureRoot(args.input) as root:
                 private="FORMAT" in root.listdir()

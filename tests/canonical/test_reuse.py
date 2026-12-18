@@ -1,9 +1,12 @@
 """Verified unchanged-input reuse, invalidation and clean rebuild equivalence."""
 import json
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
 
+from signal_export_beautifier.derivative import projection_cache_key
+from signal_export_beautifier.projection import ProjectionPolicy
 from signal_export_beautifier.generation import build_archive, verify_current
 from signal_export_beautifier.manifest import InvalidArchive, preservation_cache_key
 
@@ -60,3 +63,25 @@ class ReuseTests(unittest.TestCase):
         with self.assertRaises(InvalidArchive):
             build_archive(self.source,self.archive,reuse_verified=True)
         self.assertFalse(verify_current(self.archive).valid)
+
+    def test_projection_cache_identity_binds_scope_and_policy(self):
+        policy = ProjectionPolicy(("b", "a"))
+        key = lambda p=policy, m="0"*64, s="1"*64, f=("html","jsonl"): projection_cache_key(m,s,p,f)
+        baseline = key()
+        self.assertEqual(baseline, key(replace(policy,conversation_ids=("a","b")),f=("jsonl","html")))
+        for changed in (
+            replace(policy,conversation_ids=("a",)),
+            replace(policy,mode="private-viewer"),
+            replace(policy,include_media=True),
+            replace(policy,hide_owner=False),
+            replace(policy,redact_literals=("synthetic literal",)),
+            replace(policy,best_effort=True),
+        ):
+            self.assertNotEqual(baseline,key(changed))
+        self.assertNotEqual(baseline,key(m="2"*64))
+        self.assertNotEqual(baseline,key(s="2"*64))
+        self.assertNotEqual(baseline,key(f=("jsonl",)))
+        redacted = replace(policy,redact_literals=("x","xx"))
+        self.assertEqual(key(redacted),key(replace(redacted,redact_literals=("xx","x","x"))))
+        with self.assertRaises(InvalidArchive):
+            key(m="invalid")

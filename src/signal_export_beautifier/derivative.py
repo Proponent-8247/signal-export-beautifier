@@ -7,11 +7,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from .acquisition import stream_digest
+from .canonical import ADAPTER_ID, SCHEMA_VERSION
 from .generation import open_archive, _pointer
-from .manifest import (InvalidArchive, read_canonical, read_rows, require, wire)
+from .manifest import (InvalidArchive, digest_string, read_canonical, read_rows, require, wire)
 from .version import APP_VERSION
 from .private_workspace import PrivateDirectory, publish_directory
-from .projection import Projection, ProjectionPolicy
+from .projection import POLICY_VERSION, VIEW_SCHEMA, Projection, ProjectionPolicy
 from .securefs import SecureRoot, preflight_destination
 from .verify_archive import verify_projection_input
 from .verified_media import identify_signature
@@ -19,6 +20,32 @@ from .verified_media import identify_signature
 from .derivative_format import (ASSETS, CHUNK_SIZE, DERIVATIVE_FORMAT, EXPORTERS,
                                 asset_bytes, assignment, js_value, search_entry)
 from .verify_derivative import verify_derivative
+
+
+def projection_cache_key(manifest_sha256: str, source_sha256: str,
+                         policy: ProjectionPolicy, formats) -> str:
+    """Private-only identity for an exact projection; never publish or log.
+
+    A matching key alone cannot authorize reuse: reverify input and output
+    bytes and the selected policy. No persisted derivative cache is enabled.
+    """
+    require(digest_string(manifest_sha256) and digest_string(source_sha256),
+            "verified archive digests required")
+    formats = tuple(formats)
+    require(formats and len(set(formats)) == len(formats)
+            and all(f in EXPORTERS for f in formats), "invalid export formats")
+    return sha256(wire({
+        "application": APP_VERSION, "adapter": ADAPTER_ID, "schema": SCHEMA_VERSION,
+        "view_schema": VIEW_SCHEMA, "policy_version": POLICY_VERSION,
+        "format": DERIVATIVE_FORMAT, "manifest_sha256": manifest_sha256,
+        "source_sha256": source_sha256, "conversations": sorted(policy.conversation_ids),
+        "mode": policy.mode, "include_media": policy.include_media,
+        "hide_owner": policy.hide_owner, "best_effort": policy.best_effort,
+        "redact_literals": sorted(set(policy.redact_literals)),
+        "exporters": sorted(EXPORTERS[f] for f in formats),
+        "assets": {n: sha256(asset_bytes(n)).hexdigest() for n in ASSETS} if "html" in formats else {},
+        "chunk_size": CHUNK_SIZE if "html" in formats else None,
+    })).hexdigest()
 
 
 def _write(stream, data):
@@ -119,6 +146,8 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
         generation_path = root.path / "generations" / pointer["generation"]
         result = verify_projection_input(generation_path, expected_sha256=pointer["manifest_sha256"])
         require(result.valid, "source archive failed verification")
+        private_key = projection_cache_key(pointer["manifest_sha256"], result.manifest["source_sha256"], policy, formats)
+        fault("source-verified")
         with PrivateDirectory.open(generation_path) as generation, generation.subdirectory("objects") as objects:
             def records():
                 with generation.read_file("canonical.jsonl") as stream:
@@ -131,6 +160,7 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                         media[row["attachment_id"]] = row
             projection = Projection(records, policy, source_complete=result.status == "valid-complete",
                                     media=media, source_verification="records-and-selected-media")
+            fault("projection-planned")
             with SecureRoot(destination.parent) as parent:
                 require(root.root.identity not in parent.ancestors, "derivative overlaps source archive")
                 if destination.name.casefold() in {name.casefold() for name in parent.listdir()}:
@@ -145,9 +175,10 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                 require(checked.valid, "derivative failed verification: "+checked.reason)
                 require(_pointer(root) == pointer, "source generation changed")
                 # Reverify the pinned private artifact after projection and copies.
-                require(verify_projection_input(generation_path,
-                                          expected_sha256=pointer["manifest_sha256"]).valid,
-                        "source generation changed during export")
+                rechecked = verify_projection_input(generation_path, expected_sha256=pointer["manifest_sha256"])
+                require(rechecked.valid, "source generation changed during export")
+                require(projection_cache_key(pointer["manifest_sha256"], rechecked.manifest["source_sha256"], policy, formats)
+                        == private_key, "projection identity changed during export")
                 preflight_destination(root.root, destination)
                 fault("derivative-verified")
                 publish_directory(parent, name, destination.name, identity)
