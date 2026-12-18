@@ -6,7 +6,7 @@ A local, offline viewer and preservation tool for existing Signal Desktop export
 
 ## Installation
 
-CPython 3.11–3.14 on Linux or Windows. No mandatory third-party runtime packages or Node.js. Activate a virtual environment using your platform's normal procedure, then install from this checkout:
+CPython 3.11–3.14 on Linux or Windows. No third-party runtime packages or Node.js. The obsolete interactive dependency and legacy renderer are not included. Activate a virtual environment using your platform's normal procedure, then install from this checkout:
 
 ```sh
 python -m venv .venv
@@ -39,7 +39,7 @@ Derivatives are published to a new directory; an existing destination is refused
 
 Strict mode refuses incomplete interpretation. Explicit `--best-effort` permits a marked incomplete generation or derivative after review and returns exit status 3. Unknown source variants are retained in the private raw objects, not silently converted to supported messages.
 
-The old one-step rendering flags are intentionally rejected before any writes. Use the build/list/export sequence instead. There is no automatic conversion of legacy output directories.
+The old one-step rendering flags are intentionally rejected before any writes. Use the build/list/export sequence instead. There is no automatic conversion of legacy output directories. The old renderer and its inherited artwork are preserved in repository history, not distributed as an alternate insecure execution path.
 
 ## Privacy, verification and limitations
 
