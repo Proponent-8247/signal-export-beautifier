@@ -64,7 +64,7 @@ def _meta(meta, summary):
     for r in meta["recipients"]:
         keys(r, {"id","label","kind"})
         require(_id(r["id"],"recipient") and r["id"] not in recipients and _string(r["label"]) and
-                r["kind"] in {"contact","self","group","callLink","releaseNotes","unknown"}, "invalid recipient")
+                r["kind"] in {"contact","self","group","callLink","releaseNotes","deletedContact","unknown"}, "invalid recipient")
         recipients[r["id"]] = r["label"]
     for c in meta["conversations"]:
         keys(c, {"id","recipient_id","title","message_count"})

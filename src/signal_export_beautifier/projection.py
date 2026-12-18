@@ -83,6 +83,8 @@ def _name(profile: dict[str, Any] | None, variant: str | None, account: dict[str
         return name if isinstance(name, str) and name else "Call link"
     if variant == "releaseNotes":
         return "Signal release notes"
+    if variant == "deletedContact":
+        return "Deleted contact"
     for alias in ("nickname", "sharedName"):
         values = profile.get(alias) or {}
         label = " ".join(v for v in (values.get("given"), values.get("family"))
@@ -277,7 +279,7 @@ class Projection:
                            "label": self._redact(_name(profile, variant, self._account,
                                                        self.policy.hide_owner)),
                            "kind": variant if variant in {"contact", "self", "group",
-                                                            "callLink", "releaseNotes"} else "unknown"})
+                                                            "callLink", "releaseNotes", "deletedContact"} else "unknown"})
         return result
 
     @property

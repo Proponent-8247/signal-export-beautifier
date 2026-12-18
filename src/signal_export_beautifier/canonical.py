@@ -342,7 +342,7 @@ def _recipient_profile(variant: str | None, obj: dict[str, Any],
             "systemFamilyName", "systemNickname", "keyTransparencyData")}
         fields.update({name: "bool" for name in ("blocked", "profileSharing", "hideStory")})
         fields.update({name: "enum" for name in ("visibility", "identityState", "avatarColor")})
-        fields.update({"e164": "uint64", "blockedAtTimestamp": "uint64"})
+        fields.update({"e164": "uint64", "blockedAtTimestamp": "uint64", "hiddenAtTimestamp": "uint64"})
         profile = _typed_fields(obj, fields, diagnostics)
         _fields(obj, set(fields) | {"registered", "notRegistered", "nickname", "sharedName"}, diagnostics)
         for key in ("nickname", "sharedName"):
@@ -357,7 +357,7 @@ def _recipient_profile(variant: str | None, obj: dict[str, Any],
             key = next(iter(registration))
             info = _object(obj[key])
             _fields(info, {"unregisteredTimestamp"} if key == "notRegistered" else set(), diagnostics)
-            profile["registration"] = {"type": key, "source": info}
+            profile["registration"] = {"type": key, "source": _typed_fields(info, {"unregisteredTimestamp": "uint64"} if key == "notRegistered" else {}, diagnostics)}
         return profile
     if variant == "group":
         fields = {"masterKey": "string", "whitelisted": "bool", "hideStory": "bool",
@@ -397,7 +397,7 @@ def _recipient_profile(variant: str | None, obj: dict[str, Any],
     if variant == "self":
         _fields(obj, {"avatarColor"}, diagnostics)
         return _typed_fields(obj, {"avatarColor": "enum"}, diagnostics)
-    if variant == "releaseNotes":
+    if variant in {"releaseNotes", "deletedContact"}:
         _fields(obj, set(), diagnostics)
         return {}
     if variant == "callLink":
@@ -405,6 +405,23 @@ def _recipient_profile(variant: str | None, obj: dict[str, Any],
                   "restrictions": "enum", "expirationMs": "uint64"}
         _fields(obj, set(fields), diagnostics)
         return _typed_fields(obj, fields, diagnostics)
+    if variant == "distributionList":
+        _fields(obj, {"distributionId", "deletionTimestamp", "distributionList"}, diagnostics)
+        profile = _typed_fields(obj, {"distributionId": "string", "deletionTimestamp": "uint64"}, diagnostics)
+        if "deletionTimestamp" in obj and "distributionList" in obj:
+            raise InvalidRecord("conflicting-distribution-list-state")
+        if "distributionList" in obj:
+            value = _object(obj["distributionList"])
+            _fields(value, {"name", "allowReplies", "privacyMode", "memberRecipientIds"}, diagnostics)
+            detail = _typed_fields(value, {"name": "string", "allowReplies": "bool", "privacyMode": "enum"}, diagnostics)
+            members = _array(value, "memberRecipientIds")
+            if any(_uint64(member) is None for member in members):
+                raise InvalidRecord("invalid-distribution-list-member")
+            detail["memberRecipientIds"] = members
+            profile["distributionList"] = detail
+        elif "deletionTimestamp" not in obj:
+            diagnostics.add("missing-distribution-list-state")
+        return profile
     diagnostics.add("uninterpreted-recipient-variant")
     return None
 
@@ -413,7 +430,7 @@ def _account_profile(obj: dict[str, Any], diagnostics: set[str]) -> dict[str, An
     fields = {key: "string" for key in ("profileKey", "username", "givenName", "familyName",
               "avatarUrlPath", "avatarUrl", "svrPin", "bioText", "bioEmoji")}
     _fields(obj, set(fields) | {"usernameLink", "donationSubscriberData", "accountSettings",
-                                "backupsSubscriberData", "androidSpecificSettings"}, diagnostics)
+                                "backupsSubscriberData", "androidSpecificSettings", "iosSpecificSettings"}, diagnostics)
     profile = _typed_fields(obj, fields, diagnostics)
     if "accountSettings" in obj:
         settings = _object(obj["accountSettings"])
@@ -443,10 +460,20 @@ def _account_profile(obj: dict[str, Any], diagnostics: set[str]) -> dict[str, An
             if key in settings:
                 diagnostics.add("uninterpreted-account-setting")
         profile["accountSettings"] = typed
-    for key in ("usernameLink", "donationSubscriberData", "backupsSubscriberData", "androidSpecificSettings"):
+    nested = {
+        "usernameLink": {"entropy": "string", "serverId": "string", "color": "enum"},
+        "donationSubscriberData": {"subscriberId": "string", "currencyCode": "string", "manuallyCancelled": "bool"},
+        "backupsSubscriberData": {"subscriberId": "string", "purchaseToken": "string", "originalTransactionId": "uint64"},
+        "androidSpecificSettings": {"useSystemEmoji": "bool", "screenshotSecurity": "bool", "navigationBarSize": "enum"},
+        "iosSpecificSettings": {"isSystemCallLogEnabled": "bool"},
+    }
+    for key, schema in nested.items():
         if key in obj:
-            _object(obj[key])
-            diagnostics.add("uninterpreted-account-field")
+            value = _object(obj[key])
+            _fields(value, set(schema), diagnostics)
+            if key == "backupsSubscriberData" and {"purchaseToken", "originalTransactionId"} <= value.keys():
+                raise InvalidRecord("conflicting-subscription-id")
+            profile[key] = _typed_fields(value, schema, diagnostics)
     return profile
 
 
@@ -637,7 +664,7 @@ def _inventory(name: str, stream: BinaryIO) -> InventoryEntry:
 FRAME_NAMES = {"account", "recipient", "chat", "chatItem", "installedStickerPack",
                "adHocCall", "notificationProfile", "chatFolder", "hiddenStickerPack",
                "favoriteStickerList"}
-RECIPIENT_VARIANTS = {"contact", "group", "distributionList", "self", "releaseNotes", "callLink"}
+RECIPIENT_VARIANTS = {"contact", "group", "distributionList", "self", "releaseNotes", "callLink", "deletedContact"}
 
 
 class CanonicalReader:
