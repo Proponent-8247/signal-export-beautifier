@@ -109,3 +109,13 @@ class PrivateWorkspaceTests(unittest.TestCase):
             self.assertFalse((self.base / "wrong").exists())
             publish_directory(parent, "stage", "published", identity)
             self.assertEqual((self.base / "published" / "record").read_bytes(), b"synthetic")
+
+    def test_owner_rights_alias_on_protected_parent(self):
+        # CPython's Windows mkdir(0700) creates an OWNER RIGHTS ACE on
+        # supported versions. A verified trusted owner is not a stranger.
+        own = self.base / "owner-controlled"
+        own.mkdir(mode=0o700)
+        with SecureRoot(own) as parent:
+            with PrivateDirectory.create(parent, "private") as private:
+                private.write_bytes("record", b"synthetic")
+                self.assertEqual((private.path / "record").read_bytes(), b"synthetic")

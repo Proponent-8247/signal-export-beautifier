@@ -145,6 +145,9 @@ class PrivateWindows:
             trusted = self.allowed | {"S-1-5-32-544"}
             if self._sid(owner) not in trusted or not dacl.value:
                 raise OSError("destination parent ownership or DACL not assured")
+            # OWNER RIGHTS is an alias for the verified object owner, not an
+            # independent principal. CPython 3.12+ mkdir(0700) uses this ACE.
+            allowed_mutators = trusted | {"S-1-3-4"}
             control, revision = W.WORD(), W.DWORD()
             if not self.a.GetSecurityDescriptorControl(sd,C.byref(control),C.byref(revision)):
                 raise C.WinError(C.get_last_error())
@@ -166,7 +169,7 @@ class PrivateWindows:
                 if raw[0]!=0:
                     raise OSError("destination parent ACL type unsupported")
                 rights=int.from_bytes(raw[4:8],"little")
-                if rights & mutation and self._sid(ace.value+8) not in trusted:
+                if rights & mutation and self._sid(ace.value+8) not in allowed_mutators:
                     raise OSError("destination parent writable by other principals")
         finally:
             self.api.k.LocalFree(sd)
