@@ -82,3 +82,20 @@ jobs:
             py="$RUNNER_TEMP/seb-tui/bin/python"
           fi
           "$py" -I -m unittest discover -s tests/tui -v
+      - name: Verify CLI-only initializer and existing-path refusal
+        if: matrix.python == '3.12'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python init_env.py --cli-only --env-dir "$RUNNER_TEMP/seb-cli-only"
+          if [ "$RUNNER_OS" = Windows ]; then
+            py="$RUNNER_TEMP/seb-cli-only/Scripts/python.exe"
+          else
+            py="$RUNNER_TEMP/seb-cli-only/bin/python"
+          fi
+          "$py" -I -c 'import importlib.util; assert importlib.util.find_spec("textual") is None'
+          if python init_env.py --env-dir "$RUNNER_TEMP/seb-cli-only"; then
+            echo "Initializer unexpectedly accepted existing path"
+            exit 1
+          fi
+          "$py" -I -m signal_export_beautifier --version

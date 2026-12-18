@@ -1,6 +1,7 @@
 """Optional local Textual builder over the verified, noninteractive CLI."""
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import os
@@ -77,6 +78,10 @@ def create_app():
         plan=None
         listing=None
         last_export=None
+
+        def __init__(self):
+            super().__init__()
+            self.built_sources={}
 
         def compose(self) -> ComposeResult:
             yield Header()
@@ -172,8 +177,11 @@ def create_app():
                     for key in chats.selected:
                         args.extend(["--chat",key])
                     source=self.query_one("#source",Input).value
-                    if source.strip():
-                        args.extend(["--original-source",_path(source)])
+                    original=self.built_sources.get(archive)
+                    if original is not None and source.strip() and _path(source)!=original:
+                        raise ValueError("Keep the original source path used for this build.")
+                    if original is not None or source.strip():
+                        args.extend(["--original-source",original or _path(source)])
                     if self.checked("media"):
                         args.append("--include-media")
                     if self.checked("owner"):
@@ -230,6 +238,7 @@ def create_app():
                     if action=="export":
                         self.last_export=(state,result["manifest_sha256"])
                     if action=="build":
+                        self.built_sources[state[1]]=state[0]
                         self.plan=None
                     self.status(("INCOMPLETE: " if code==3 else "Verified: ")+action+
                                 (". Load conversations next." if action=="build" else "."))
@@ -243,6 +252,9 @@ def create_app():
 
 
 def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version',action='version',version=APP_VERSION)
+    parser.parse_args()
     try:
         app=create_app()
     except ModuleNotFoundError as error:

@@ -1,0 +1,137 @@
+"""Installed optional builder acceptance; no real private data."""
+import asyncio
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from textual.widgets import Button, Checkbox, Input, Select, SelectionList, Static
+
+from signal_export_beautifier.tui import create_app, _local_label
+from signal_export_beautifier.generation import build_archive, verify_current
+from signal_export_beautifier.verify_derivative import verify_derivative
+
+
+def fixture(source, *, unknown=False):
+    source.mkdir()
+    (source/"metadata.json").write_bytes(b'{"version":1}\n')
+    rows=[{"version":"1"},{"recipient":{"id":"1","self":{}}},
+          {"recipient":{"id":"2","contact":{"profileGivenName":"[bold]Alpha\u001b[31m"}}},
+          {"recipient":{"id":"3","contact":{"profileGivenName":"Beta"}}},
+          {"chat":{"id":"10","recipientId":"2"}},
+          {"chat":{"id":"20","recipientId":"3"}},
+          {"chatItem":{"chatId":"10","authorId":"1","dateSent":"1700000000001","outgoing":{},
+                       "standardMessage":{"text":{"body":"selected synthetic body"}}}},
+          {"chatItem":{"chatId":"20","authorId":"3","dateSent":"1700000000002","incoming":{},
+                       "standardMessage":{"text":{"body":"UNSELECTED_CANARY"}}}}]
+    if unknown:
+        rows.append({"future":{"value":"UNKNOWN_CANARY"}})
+    (source/"main.jsonl").write_bytes(b"".join(json.dumps(row,separators=(",",":")).encode()+b"\n" for row in rows))
+
+
+class BuilderTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base=Path(self.tmp.name).resolve()
+        self.source=self.base/"original source"
+        self.archive=self.base/"private archive"
+        self.view=self.base/"new view"
+
+    def set_paths(self,app):
+        for name,path in (("source",self.source),("archive",self.archive),("view",self.view)):
+            app.query_one("#"+name,Input).value=str(path)
+
+    async def press(self,app,pilot,name):
+        app.query_one("#"+name,Button).focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        await asyncio.wait_for(app.workers.wait_for_complete(),timeout=60)
+        await pilot.pause()
+
+    async def test_guided_scope_and_digest_pins(self):
+        fixture(self.source)
+        original=(self.source/"main.jsonl").read_bytes()
+        app=create_app()
+        async with app.run_test(size=(120,50)) as pilot:
+            self.set_paths(app)
+            await self.press(app,pilot,"build")
+            self.assertFalse(self.archive.exists())
+            await self.press(app,pilot,"plan")
+            self.assertIsNotNone(app.plan)
+            self.assertFalse(self.archive.exists())
+            self.assertFalse(app.query_one("#media",Checkbox).value)
+            self.assertFalse(app.query_one("#owner",Checkbox).value)
+            self.assertFalse(app.query_one("#best",Checkbox).value)
+            await self.press(app,pilot,"build")
+            self.assertEqual(verify_current(self.archive).status,"valid-complete")
+            await self.press(app,pilot,"list")
+            self.assertIsNotNone(app.listing)
+            chats=app.query_one("#chats",SelectionList)
+            self.assertEqual(chats.option_count,2)
+            self.assertEqual(chats.selected,[])
+            self.assertEqual(_local_label("[bold]Alpha\u001b[31m"),"[bold]Alpha [31m")
+            await self.press(app,pilot,"export")
+            self.assertFalse(self.view.exists())
+            selected=chats.get_option_at_index(0).value
+            self.assertTrue(selected.endswith(":10"))
+            chats.select(selected)
+            await pilot.pause()
+            # A known original path is still guarded if cleared after building.
+            app.query_one("#source",Input).value=""
+            app.query_one("#view",Input).value=str(self.source/"unsafe-output")
+            await self.press(app,pilot,"export")
+            self.assertFalse((self.source/"unsafe-output").exists())
+            app.query_one("#view",Input).value=str(self.view)
+            app.query_one("#format",Select).value="both"
+            await self.press(app,pilot,"export")
+            self.assertIsNotNone(app.last_export)
+            self.assertEqual(verify_derivative(self.view,expected_sha256=app.last_export[1]).status,"valid-complete")
+            self.assertIn(b"selected synthetic body",(self.view/"messages.jsonl").read_bytes())
+            self.assertNotIn(b"UNSELECTED_CANARY",(self.view/"messages.jsonl").read_bytes())
+            await self.press(app,pilot,"verify-view")
+            await self.press(app,pilot,"verify-archive")
+            await self.press(app,pilot,"recover")
+            self.assertEqual((self.source/"main.jsonl").read_bytes(),original)
+            self.assertIn("Recovery inspection",str(app.query_one("#status",Static).render()))
+            # An independently published new generation invalidates the selection's pin.
+            build_archive(self.source,self.archive)
+            stale=self.base/"stale-export"
+            app.query_one("#view",Input).value=str(stale)
+            await self.press(app,pilot,"export")
+            self.assertFalse(stale.exists())
+            self.assertFalse(app.busy)
+
+    async def test_strict_incomplete_requires_explicit_opt_in(self):
+        fixture(self.source,unknown=True)
+        app=create_app()
+        async with app.run_test(size=(120,50)) as pilot:
+            self.set_paths(app)
+            await self.press(app,pilot,"plan")
+            self.assertTrue(app.plan[3])
+            await self.press(app,pilot,"build")
+            self.assertFalse(self.archive.exists())
+            app.query_one("#best",Checkbox).value=True
+            await self.press(app,pilot,"build")
+            self.assertEqual(verify_current(self.archive).status,"valid-incomplete")
+            await self.press(app,pilot,"list")
+            self.assertTrue(app.listing[2])
+            await self.press(app,pilot,"all")
+            app.query_one("#best",Checkbox).value=False
+            await self.press(app,pilot,"export")
+            self.assertFalse(self.view.exists())
+            app.query_one("#best",Checkbox).value=True
+            await self.press(app,pilot,"export")
+            self.assertEqual(verify_derivative(self.view).status,"valid-incomplete")
+
+    async def test_stale_plan_refuses_changed_source(self):
+        fixture(self.source)
+        app=create_app()
+        async with app.run_test(size=(100,40)) as pilot:
+            self.set_paths(app)
+            await self.press(app,pilot,"plan")
+            with (self.source/"main.jsonl").open("ab") as stream:
+                stream.write(b"\n")
+            await self.press(app,pilot,"build")
+            self.assertFalse(self.archive.exists())
+            self.assertFalse(app.busy)

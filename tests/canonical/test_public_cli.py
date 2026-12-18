@@ -74,3 +74,17 @@ class CliTests(unittest.TestCase):
         self.assertIn("Progress: derivative-verified",progress)
         self.assertNotIn(str(self.base),progress)
         self.assertEqual(exported["status"],"valid-complete")
+
+    def test_private_labels_are_explicit_and_original_source_guard(self):
+        fixture(self.source)
+        self.assertEqual(self.call("build","-i",self.source,"-o",self.archive)[0],0)
+        _,plain,_=self.call("list","-i",self.archive)
+        self.assertNotIn("label",plain["conversations"][0])
+        _,named,_=self.call("list","-i",self.archive,"--labels")
+        self.assertEqual(named["conversations"][0]["label"],"You")
+        target=self.source/"new-output"
+        self.assertEqual(self.call("export","-i",self.archive,"-o",target,"--all-chats",
+                                   "--original-source",self.source)[0],1)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--all-chats",
+                                   "--original-source",self.source)[0],0)
