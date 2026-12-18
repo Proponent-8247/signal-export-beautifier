@@ -1,0 +1,378 @@
+"""Fail-closed projection of private canonical records into scoped derivatives."""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from hashlib import sha256
+import re
+from typing import Any, Callable, Iterable, Iterator, Mapping
+
+from .canonical import CanonicalRecord, SCHEMA_VERSION, canonical_json
+
+VIEW_SCHEMA = "v1.0.0"
+POLICY_VERSION = "v1.0.0"
+HEX_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+KNOWN_VARIANTS = {"standardMessage", "contactMessage", "stickerMessage",
+                  "remoteDeletedMessage", "updateMessage", "paymentNotification",
+                  "giftBadge", "viewOnceMessage", "directStoryReplyMessage", "poll",
+                  "adminDeletedMessage"}
+EVENT_TYPES = {"simpleUpdate", "groupChange", "expirationTimerChange", "profileChange",
+               "threadMerge", "sessionSwitchover", "individualCall", "groupCall",
+               "learnedProfileChange", "pollTerminate", "pinMessage", "adminDeletedMessage"}
+SIGNATURES = {"png", "jpeg", "gif", "webp", "pdf", "ogg", "mp3", "iso-base-media", "unknown"}
+
+
+class IncompleteProjection(ValueError):
+    """A strict derivative cannot satisfy its completeness policy."""
+
+
+@dataclass(frozen=True)
+class ProjectionPolicy:
+    conversation_ids: tuple[str, ...]
+    mode: str = "share"
+    include_media: bool = False
+    hide_owner: bool = True
+    redact_literals: tuple[str, ...] = ()
+    best_effort: bool = False
+
+    def __post_init__(self):
+        if (self.mode not in {"share", "private-viewer"} or not self.conversation_ids
+                or len(set(self.conversation_ids)) != len(self.conversation_ids)
+                or any(not isinstance(v, str) or not v for v in self.conversation_ids)):
+            raise ValueError("explicit unique conversation selection and mode required")
+        if any(not isinstance(v, str) or not v for v in self.redact_literals):
+            raise ValueError("redactions must be nonempty strings")
+        if self.redact_literals and self.include_media:
+            raise ValueError("literal redaction cannot sanitize media")
+
+
+def _walk_messages(payload: dict[str, Any]):
+    yield payload
+    for revision in payload.get("revisions", []):
+        yield from _walk_messages(revision)
+
+
+def _attachment_refs(item: dict[str, Any]):
+    yield from item.get("attachments", [])
+    quote = item.get("quote")
+    if quote:
+        for attachment in quote.get("attachments", []):
+            if attachment.get("thumbnail"):
+                yield attachment["thumbnail"]
+    for preview in item.get("link_previews", []):
+        if preview.get("image"):
+            yield preview["image"]
+
+
+def _name(profile: dict[str, Any] | None, variant: str | None, account: dict[str, Any],
+          hide_owner: bool) -> str:
+    profile = profile or {}
+    if variant == "self":
+        if hide_owner:
+            return "You"
+        label = " ".join(v for v in (account.get("givenName"), account.get("familyName"))
+                         if isinstance(v, str) and v)
+        return label or "You"
+    if variant == "group":
+        title = (profile.get("snapshot") or {}).get("title")
+        return title if isinstance(title, str) and title else "Group"
+    if variant == "callLink":
+        name = profile.get("name")
+        return name if isinstance(name, str) and name else "Call link"
+    if variant == "releaseNotes":
+        return "Signal release notes"
+    for alias in ("nickname", "sharedName"):
+        values = profile.get(alias) or {}
+        label = " ".join(v for v in (values.get("given"), values.get("family"))
+                         if isinstance(v, str) and v)
+        if label:
+            return label
+    for given, family in (("systemGivenName", "systemFamilyName"),
+                          ("profileGivenName", "profileFamilyName")):
+        label = " ".join(v for v in (profile.get(given), profile.get(family))
+                         if isinstance(v, str) and v)
+        if label:
+            return label
+    for key in ("systemNickname", "username"):
+        if isinstance(profile.get(key), str) and profile[key]:
+            return profile[key]
+    return "Unknown recipient"
+
+
+def _time(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict) and value.get("status") == "known":
+        exact = value.get("utc_ms")
+        if isinstance(exact, str) and re.fullmatch(r"(?:0|[1-9][0-9]{0,19})", exact):
+            return {"status": "known", "utc_ms": exact}
+    status = value.get("status") if isinstance(value, dict) else None
+    return {"status": status if status in {"missing", "invalid", "ambiguous"} else "missing",
+            "utc_ms": None}
+
+
+def _valid_media(value: Any) -> bool:
+    return (isinstance(value, dict) and value.get("status") == "resolved"
+            and isinstance(value.get("sha256"), str) and HEX_DIGEST.fullmatch(value["sha256"])
+            and type(value.get("size")) is int and value["size"] >= 0
+            and value.get("signature") in SIGNATURES)
+
+
+class Projection:
+    """Plan a scoped view from a replayable verified private canonical stream.
+
+    Stores only identity maps and counts, not the complete messages or raw
+    source. The factory must replay the same records for all passes.
+    """
+
+    def __init__(self, records: Callable[[], Iterable[CanonicalRecord]], policy: ProjectionPolicy,
+                 *, source_complete: bool, media: Mapping[str, dict[str, Any]] | None = None):
+        self._factory = records
+        self.policy = policy
+        self._media = media or {}
+        self._selected = {entity: f"chat-{i+1}" for i, entity in enumerate(sorted(policy.conversation_ids))}
+        self._message_ids: dict[str, str] = {}
+        self._recipient_ids: dict[str, str] = {}
+        self._profiles: dict[str, tuple[str | None, dict[str, Any] | None]] = {}
+        self._chat_peers: dict[str, str] = {}
+        self._account: dict[str, Any] = {}
+        self._counts = Counter()
+        self._warnings: set[str] = set()
+        self._blob_ids: dict[str, tuple[int, str]] = {}
+        self._input_digest = None
+        if not source_complete:
+            self._warnings.add("source-not-fully-interpreted")
+        self._prepare()
+        self.complete = not self._warnings
+        if not self.complete and not policy.best_effort:
+            raise IncompleteProjection("strict scoped projection is incomplete")
+        self.header = {
+            "schema": VIEW_SCHEMA, "policy": POLICY_VERSION, "mode": policy.mode,
+            "complete": self.complete, "conversation_count": len(self._selected),
+            "message_count": sum(self._counts.values()), "media_included": policy.include_media,
+            "owner_hidden": policy.hide_owner, "literal_redaction": bool(policy.redact_literals),
+            "warnings": sorted(self._warnings),
+            "notices": (["This view is not anonymized.",
+                         "Included media may disclose identities in its contents or metadata."]
+                        if policy.include_media else ["This view is not anonymized."]),
+        }
+
+    def _replay(self):
+        digest = sha256()
+        for record in self._factory():
+            if record.schema != SCHEMA_VERSION:
+                raise ValueError("unsupported private canonical schema")
+            digest.update(canonical_json(record).encode("ascii") + b"\n")
+            yield record
+        result = digest.hexdigest()
+        if self._input_digest is None:
+            self._input_digest = result
+        elif result != self._input_digest:
+            raise ValueError("private canonical records changed during projection")
+
+    def _add_recipient(self, ref: Any):
+        if isinstance(ref, str) and ref not in self._recipient_ids:
+            self._recipient_ids[ref] = f"recipient-{len(self._recipient_ids)+1}"
+
+    def _prepare(self):
+        for record in self._replay():
+            payload = record.payload
+            if not payload:
+                continue
+            if record.kind == "chat" and payload.get("entity_id") in self._selected:
+                chat = payload["entity_id"]
+                if chat in self._chat_peers:
+                    raise ValueError("ambiguous selected conversation")
+                if record.disposition != "interpreted":
+                    self._warnings.add("selected-conversation-incomplete")
+                if payload.get("recipient_status") != "resolved":
+                    self._warnings.add("selected-recipient-unresolved")
+                self._chat_peers[chat] = payload["recipient_ref"]
+                self._add_recipient(payload["recipient_ref"])
+            elif record.kind == "chatItem" and payload.get("conversation_ref") in self._selected:
+                chat = payload["conversation_ref"]
+                self._counts[chat] += 1
+                if record.disposition != "interpreted":
+                    self._warnings.add("selected-records-incomplete")
+                for item in _walk_messages(payload):
+                    entity = item["entity_id"]
+                    if entity in self._message_ids:
+                        raise ValueError("duplicate selected message identity")
+                    self._message_ids[entity] = f"message-{len(self._message_ids)+1}"
+                    if item.get("author_status") == "resolved":
+                        self._add_recipient(item.get("author_ref"))
+                    else:
+                        self._warnings.add("selected-author-unresolved")
+                    for reaction in item.get("reactions", []):
+                        if reaction.get("author_status") == "resolved":
+                            self._add_recipient(reaction.get("author_ref"))
+                        else:
+                            self._warnings.add("selected-reaction-author-unresolved")
+                    for status in item.get("send_statuses", []):
+                        if status.get("recipient_status") == "resolved":
+                            self._add_recipient(status.get("recipient_ref"))
+                    if self.policy.include_media:
+                        for ref in _attachment_refs(item):
+                            value = self._media.get(ref["entity_id"])
+                            if not _valid_media(value):
+                                self._warnings.add("selected-media-unavailable")
+                            else:
+                                digest = value["sha256"]
+                                info = (value["size"], value["signature"])
+                                if digest in self._blob_ids and self._blob_ids[digest] != info:
+                                    raise ValueError("conflicting verified media metadata")
+                                self._blob_ids[digest] = info
+        if set(self._chat_peers) != set(self._selected):
+            raise ValueError("selected conversation not found")
+        for record in self._replay():
+            payload = record.payload
+            if not payload:
+                continue
+            if record.kind == "recipient" and payload.get("entity_id") in self._recipient_ids:
+                ref = payload["entity_id"]
+                if ref in self._profiles:
+                    raise ValueError("ambiguous selected recipient")
+                if record.disposition != "interpreted":
+                    self._warnings.add("selected-profile-incomplete")
+                self._profiles[ref] = (payload.get("variant"), payload.get("profile"))
+            elif record.kind == "account" and not self.policy.hide_owner:
+                if record.disposition == "interpreted":
+                    self._account = payload.get("profile") or {}
+            elif record.kind == "chatItem" and payload.get("conversation_ref") in self._selected:
+                for item in _walk_messages(payload):
+                    quote = item.get("quote")
+                    if quote and quote.get("resolution") == "resolved":
+                        if quote.get("target_ref") not in self._message_ids:
+                            # Intentionally do not leak cross-scope quoted text
+                            # or the identity of its original author.
+                            self._warnings.add("quote-context-outside-selection")
+                        elif quote.get("author_status") == "resolved":
+                            self._add_recipient(quote.get("author_ref"))
+        # Quote authors of resolved in-scope targets are already present in
+        # the first-pass message author map. Any unexpected missing identity
+        # is fail-closed, not guessed from raw data.
+        if set(self._recipient_ids) - set(self._profiles):
+            self._warnings.add("selected-profile-unavailable")
+
+    def _redact(self, value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        if not self.policy.redact_literals:
+            return value
+        pattern = "|".join(re.escape(v) for v in sorted(set(self.policy.redact_literals),
+                                                         key=lambda x: (-len(x), x)))
+        return re.sub(pattern, "[redacted]", value)
+
+    @property
+    def recipients(self) -> list[dict[str, Any]]:
+        result = []
+        for ref, local in self._recipient_ids.items():
+            variant, profile = self._profiles.get(ref, (None, None))
+            result.append({"id": local,
+                           "label": self._redact(_name(profile, variant, self._account,
+                                                       self.policy.hide_owner)),
+                           "kind": variant if variant in {"contact", "self", "group",
+                                                            "callLink", "releaseNotes"} else "unknown"})
+        return result
+
+    @property
+    def conversations(self) -> list[dict[str, Any]]:
+        names = {record["id"]: record["label"] for record in self.recipients}
+        return [{"id": local, "recipient_id": self._recipient_ids.get(self._chat_peers[entity]),
+                 "title": names.get(self._recipient_ids.get(self._chat_peers[entity]), "Unknown conversation"),
+                 "message_count": self._counts[entity]} for entity, local in self._selected.items()]
+
+    @property
+    def blobs(self) -> dict[str, tuple[int, str]]:
+        return dict(self._blob_ids)
+
+    def _recipient(self, ref: Any, state: Any) -> str | None:
+        return self._recipient_ids.get(ref) if state == "resolved" else None
+
+    def _ranges(self, item, text):
+        if text != item.get("body"):
+            return []
+        result = []
+        for value in item.get("body_ranges", []):
+            if (isinstance(value, dict) and type(value.get("start")) is int
+                    and type(value.get("length")) is int
+                    and value.get("style") in {"BOLD", "ITALIC", "SPOILER", "STRIKETHROUGH", "MONOSPACE"}):
+                result.append({"start": value["start"], "length": value["length"], "style": value["style"]})
+        return result
+
+    def _attachment(self, ref, index):
+        result = {"label": f"Attachment {index+1}", "state": "not-requested", "blob": None}
+        if self.policy.include_media:
+            value = self._media.get(ref["entity_id"])
+            result["state"] = "unavailable"
+            if _valid_media(value):
+                result.update(state="resolved", blob={"sha256": value["sha256"],
+                              "size": value["size"], "signature": value["signature"]})
+        return result
+
+    def _message(self, item, local_chat):
+        text = self._redact(item.get("body"))
+        variant = item.get("variant")
+        result = {
+            "id": self._message_ids[item["entity_id"]], "conversation_id": local_chat,
+            "author_id": self._recipient(item.get("author_ref"), item.get("author_status")),
+            "sent": _time(item.get("sent")),
+            "direction": item.get("direction") if item.get("direction") in {
+                "incoming", "outgoing", "directionless"} else None,
+            "variant": variant if variant in KNOWN_VARIANTS else "unsupported",
+            "body": text, "body_ranges": self._ranges(item, text),
+            "reactions": [], "attachments": [], "revisions": [], "quote": None,
+        }
+        if self.policy.mode == "private-viewer":
+            result["received"] = _time(item.get("received"))
+            result["server_sent"] = _time(item.get("server_sent"))
+        for reaction in item.get("reactions", []):
+            result["reactions"].append({"emoji": self._redact(reaction.get("emoji")),
+                "author_id": self._recipient(reaction.get("author_ref"), reaction.get("author_status")),
+                "sent": _time(reaction.get("sent"))})
+        for i, ref in enumerate(item.get("attachments", [])):
+            result["attachments"].append(self._attachment(ref, i))
+        quote = item.get("quote")
+        if quote:
+            if quote.get("resolution") == "resolved" and quote.get("target_ref") in self._message_ids:
+                result["quote"] = {
+                    "state": "resolved", "target_id": self._message_ids[quote["target_ref"]],
+                    "author_id": self._recipient(quote.get("author_ref"), quote.get("author_status")),
+                    "body": self._redact(quote.get("body")), "sent": _time(quote.get("target_sent"))}
+            else:
+                result["quote"] = {"state": "unavailable", "target_id": None, "body": None}
+        poll = item.get("poll")
+        if poll:
+            result["poll"] = {"question": self._redact(poll.get("question")),
+                              "options": [self._redact(option.get("option")) for option in poll["options"]],
+                              "has_ended": poll.get("has_ended") if type(poll.get("has_ended")) is bool else None,
+                              "allow_multiple": poll.get("allow_multiple") if type(poll.get("allow_multiple")) is bool else None}
+        event = item.get("event")
+        if event:
+            event_type = event.get("type")
+            view = {"type": event_type if event_type in EVENT_TYPES else "unsupported"}
+            for key in ("started", "ended"):
+                if key in event:
+                    view[key] = _time(event[key])
+            for key, values in (("direction", {"INCOMING", "OUTGOING"}),
+                                ("state", {"ACCEPTED", "NOT_ACCEPTED", "MISSED",
+                                           "MISSED_NOTIFICATION_PROFILE", "GENERIC", "JOINED",
+                                           "RINGING", "DECLINED", "OUTGOING_RING"})):
+                value = event.get(key)
+                if isinstance(value, str) and value in values:
+                    view[key] = value
+            result["event"] = view
+        if item.get("send_statuses"):
+            result["delivery"] = [{"recipient_id": self._recipient(v.get("recipient_ref"), v.get("recipient_status")),
+                                   "time": _time(v.get("time")),
+                                   "state": v.get("state") if v.get("state") in {
+                                       "pending", "sent", "delivered", "read", "viewed", "skipped", "failed"} else None}
+                                  for v in item["send_statuses"]]
+        result["revisions"] = [self._message(v, local_chat) for v in item.get("revisions", [])]
+        return result
+
+    def messages(self) -> Iterator[dict[str, Any]]:
+        for record in self._replay():
+            payload = record.payload
+            if record.kind == "chatItem" and payload and payload.get("conversation_ref") in self._selected:
+                result = self._message(payload, self._selected[payload["conversation_ref"]])
+                result["interpretation"] = "complete" if record.disposition == "interpreted" else "incomplete"
+                yield result
