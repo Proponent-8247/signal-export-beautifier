@@ -32,24 +32,32 @@ def make_source(path, messages, media_bytes):
     (path/"metadata.json").write_bytes(b'{"version":1}\n')
     attachments = []
     if media_bytes:
-        digest = sha256()
-        sample = sha256(b"synthetic-scale-fixture").digest() * (MIB // 32)
         files = path/"files"
         files.mkdir()
-        temp = files/"temporary"
-        with temp.open("wb") as stream:
-            remaining = media_bytes
-            while remaining:
-                data = sample[:min(remaining,MIB)]
-                stream.write(data)
-                digest.update(data)
-                remaining -= len(data)
-        hex_digest = digest.hexdigest()
-        location = files/hex_digest[:2]
-        location.mkdir()
-        temp.rename(location/(hex_digest+".bin"))
-        attachments.append({"pointer":{"locatorInfo":{"size":media_bytes,
-                            "plaintextHash":base64.b64encode(digest.digest()).decode()}}})
+        # Each attachment respects the source uint32 size field. Distinct
+        # deterministic blocks prevent deduplication hiding the workload.
+        remaining_total = media_bytes
+        number = 0
+        while remaining_total:
+            size = min(remaining_total, 1024*MIB)
+            digest = sha256()
+            sample = sha256(f"synthetic-scale-fixture-{number}".encode()).digest() * (MIB // 32)
+            temp = files/"temporary"
+            with temp.open("wb") as stream:
+                remaining = size
+                while remaining:
+                    data = sample[:min(remaining,MIB)]
+                    stream.write(data)
+                    digest.update(data)
+                    remaining -= len(data)
+            hex_digest = digest.hexdigest()
+            location = files/hex_digest[:2]
+            location.mkdir(exist_ok=True)
+            temp.rename(location/(hex_digest+".bin"))
+            attachments.append({"pointer":{"locatorInfo":{"size":size,
+                                "plaintextHash":base64.b64encode(digest.digest()).decode()}}})
+            remaining_total -= size
+            number += 1
     with (path/"main.jsonl").open("wb") as stream:
         for item in [{"version":"1"},{"recipient":{"id":"1","self":{}}},
                      {"chat":{"id":"2","recipientId":"1"}}]:
