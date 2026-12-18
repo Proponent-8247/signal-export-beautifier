@@ -30,6 +30,9 @@ signal_export_beautifier = [
     "resources/*.html",
     "resources/*.css",
     "resources/viewer/*.js",
+    "resources/scoped/*.html",
+    "resources/scoped/*.css",
+    "resources/scoped/*.js",
     "resources/images/icons/*.png",
     "resources/images/avatars/*.png",
 ]
