@@ -23,3 +23,15 @@ The suite refuses to load an altered application blob. Temporary inputs and outp
 The raw byte fixture inventory includes LF, CRLF, blank lines, malformed JSON, invalid UTF-8, BOM, duplicate keys, duplicate IDs, multi-key envelopes, unknown records and a missing final newline. Frozen byte lengths, physical line counts and digests are checked before application execution.
 
 See [source-derived profile v1](schema-profile.md) for the pinned public upstream schema and the artificial desktop-v1 fixture. The source-derived fixture is not a captured production export.
+
+## Nominal migration comparison
+
+After a candidate entrypoint exists, compare it with the frozen source:
+
+```sh
+python tests/baseline/compare_nominal.py \
+  --baseline-script ../seb-baseline/signal-export-beautifier.py \
+  --candidate-script ./signal-export-beautifier.py
+```
+
+The comparator runs both CLIs on independent identical synthetic sources, checks source immutability, and compares every generated directory and file. Only the legacy marker timestamp and the two known build-date fields in data.js are normalized. Unexpected paths, changed payloads and asset differences remain visible. It returns nonzero on differences. This is a nominal migration equivalence check, not a release acceptance test. The CI suite verifies the comparator against the frozen baseline and deliberate synthetic differences.
