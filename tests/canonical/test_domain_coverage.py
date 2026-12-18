@@ -1,0 +1,62 @@
+import io
+import unittest
+from fixtures import METADATA, LINES
+from test_relationships import frame, msg, scan
+from signal_export_beautifier.canonical import CanonicalReader
+from signal_export_beautifier.relationships import RelationshipIndex
+
+
+class DomainCoverageTests(unittest.TestCase):
+    def test_account_contact_group_and_exact_service_ids(self):
+        data = b"".join(LINES[:1]) + frame({"account": {"givenName": "Synthetic",
+                    "accountSettings": {"readReceipts": False, "preferredReactionEmoji": ["x"]}}})
+        data += frame({"recipient": {"id": "1", "contact": {"aci": "synthetic-aci",
+                    "profileGivenName": "One", "profileFamilyName": "Test",
+                    "nickname": {"given": "Alias"}, "e164": "123"}}})
+        data += frame({"recipient": {"id": "3", "group": {"snapshot": {"title": {"title": "Group"},
+                    "members": [{"userId": "synthetic-aci", "role": "DEFAULT"}]}}}})
+        data += frame({"chat": {"id": "2", "recipientId": "3", "archived": False}})
+        reader, records = scan(data)
+        self.assertTrue(reader.summary.interpretation_complete)
+        self.assertEqual(records[2].payload["profile"]["accountSettings"]["readReceipts"], False)
+        self.assertEqual(records[3].payload["profile"]["aci"], "synthetic-aci")
+        self.assertEqual(records[4].payload["profile"]["snapshot"]["title"], "Group")
+
+    def test_send_status_and_call_fields(self):
+        item = msg("18446744073709551615", "x", outgoing={"sendStatus": [
+            {"recipientId": "1", "timestamp": "123", "delivered": {"sealedSender": False}}]})
+        call = {"chatItem": {"chatId": "2", "authorId": "1", "dateSent": "123",
+                           "directionless": {}, "updateMessage": {"individualCall": {
+                           "callId": "5", "type": "AUDIO_CALL", "direction": "INCOMING",
+                           "state": "MISSED", "startedCallTimestamp": "123"}}}}
+        reader, records = scan(b"".join(LINES[:3]) + frame(item) + frame(call))
+        index = RelationshipIndex.build(reader.namespace, records)
+        first = index.resolve(records[-2]).payload
+        self.assertEqual(first["sent"]["utc_ms"], "18446744073709551615")
+        self.assertEqual(first["send_statuses"][0]["recipient_status"], "resolved")
+        self.assertEqual(first["send_statuses"][0]["state"], "delivered")
+        self.assertEqual(records[-1].payload["event"]["state"], "MISSED")
+
+    def test_large_exact_body_and_no_fixed_attachment_reaction_cap(self):
+        text = "a" * 512 + "  \u202e\U0001f600\r\n\0"
+        item = msg("123", text)
+        payload = item["chatItem"]["standardMessage"]
+        payload["attachments"] = [{"pointer": {"fileName": f"{n}.bin"}} for n in range(250)]
+        payload["reactions"] = [{"emoji": "x", "authorId": "1", "sentTimestamp": str(n)}
+                                for n in range(250)]
+        _, records = scan(b"".join(LINES[:3]) + frame(item))
+        message = records[-1].payload
+        self.assertEqual(message["body"], text)
+        self.assertEqual(len(message["attachments"]), 250)
+        self.assertEqual(len(message["reactions"]), 250)
+        self.assertEqual(len({v["entity_id"] for v in message["attachments"]}), 250)
+
+    def test_invalid_types_and_future_fields_not_complete(self):
+        item = msg("123", "x")
+        item["chatItem"]["standardMessage"]["future"] = {}
+        reader, records = scan(b"".join(LINES[:3]) + frame(item))
+        self.assertEqual(records[-1].disposition, "unsupported")
+        self.assertFalse(reader.summary.interpretation_complete)
+        item["chatItem"]["outgoing"]["read"] = "false"
+        _, records = scan(b"".join(LINES[:3]) + frame(item))
+        self.assertEqual(records[-1].disposition, "malformed")

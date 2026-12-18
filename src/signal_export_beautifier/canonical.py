@@ -221,7 +221,15 @@ def _text(text: Any, diagnostics: set[str]) -> tuple[str | None, list[Any]]:
 def _attachment(pointer: Any, entity_id: str, diagnostics: set[str],
                 wrapper: dict[str, Any] | None = None) -> dict[str, Any]:
     obj = _object(pointer)
+    _fields(obj, {"contentType", "incrementalMac", "incrementalMacChunkSize", "fileName",
+                  "width", "height", "caption", "blurHash", "locatorInfo", "audioWaveform",
+                  "audioDurationSeconds"}, diagnostics)
+    if wrapper is not None:
+        _fields(wrapper, {"pointer", "flag", "wasDownloaded", "clientUuid"}, diagnostics)
     locator = _object(obj.get("locatorInfo", {}))
+    _fields(locator, {"key", "plaintextHash", "encryptedDigest", "size", "transitCdnKey",
+                      "transitCdnNumber", "transitTierUploadTimestamp", "mediaTierCdnNumber",
+                      "localKey"}, diagnostics)
     size = locator.get("size")
     if "size" in locator and (type(size) is not int or not 0 <= size <= 2**32-1):
         raise InvalidRecord("invalid-attachment-size")
@@ -262,6 +270,8 @@ def _reactions(obj: dict[str, Any], owner: str, namespace: str,
         emoji = _optional_string(item, "emoji")
         if emoji is None:
             diagnostics.add("missing-reaction-emoji")
+        if "sortOrder" in item and _uint64(item["sortOrder"]) is None:
+            diagnostics.add("invalid-reaction-sort-order")
         result.append({"entity_id": f"{owner}:reaction:{index}",
                        "emoji": emoji, "author_id": author,
                        "author_ref": f"{namespace}:recipient:{author}" if author is not None else None,
@@ -299,6 +309,161 @@ def _quote(value: Any, owner: str, namespace: str, diagnostics: set[str]) -> dic
             "resolution": "unresolved", "target_ref": None}
 
 
+def _typed_fields(obj: dict[str, Any], fields: dict[str, str],
+                  diagnostics: set[str]) -> dict[str, Any]:
+    """Validate explicitly supported scalar fields; retain missing as missing."""
+    result = {}
+    for name, kind in fields.items():
+        if name not in obj:
+            continue
+        value = obj[name]
+        valid = (kind == "string" and isinstance(value, str) or
+                 kind == "bool" and type(value) is bool or
+                 kind == "uint32" and type(value) is int and 0 <= value <= 2**32-1 or
+                 kind == "uint64" and _uint64(value) is not None or
+                 kind == "enum" and (isinstance(value, str) or type(value) is int))
+        if not valid:
+            raise InvalidRecord("invalid-typed-field")
+        result[name] = value
+    return result
+
+
+def _recipient_profile(variant: str | None, obj: dict[str, Any],
+                       diagnostics: set[str]) -> dict[str, Any] | None:
+    if variant is None:
+        return None
+    if variant == "contact":
+        fields = {name: "string" for name in (
+            "aci", "pni", "username", "profileKey", "profileGivenName",
+            "profileFamilyName", "identityKey", "note", "systemGivenName",
+            "systemFamilyName", "systemNickname", "keyTransparencyData")}
+        fields.update({name: "bool" for name in ("blocked", "profileSharing", "hideStory")})
+        fields.update({name: "enum" for name in ("visibility", "identityState", "avatarColor")})
+        fields.update({"e164": "uint64", "blockedAtTimestamp": "uint64"})
+        profile = _typed_fields(obj, fields, diagnostics)
+        _fields(obj, set(fields) | {"registered", "notRegistered", "nickname", "sharedName"}, diagnostics)
+        for key in ("nickname", "sharedName"):
+            if key in obj:
+                names = _object(obj[key])
+                _fields(names, {"given", "family"}, diagnostics)
+                profile[key] = _typed_fields(names, {"given": "string", "family": "string"}, diagnostics)
+        registration = {"registered", "notRegistered"}.intersection(obj)
+        if len(registration) > 1:
+            raise InvalidRecord("conflicting-registration")
+        if registration:
+            key = next(iter(registration))
+            info = _object(obj[key])
+            _fields(info, {"unregisteredTimestamp"} if key == "notRegistered" else set(), diagnostics)
+            profile["registration"] = {"type": key, "source": info}
+        return profile
+    if variant == "group":
+        fields = {"masterKey": "string", "whitelisted": "bool", "hideStory": "bool",
+                  "storySendMode": "enum", "blocked": "bool", "avatarColor": "enum",
+                  "blockedAtTimestamp": "uint64", "deletedTombstone": "bool"}
+        profile = _typed_fields(obj, fields, diagnostics)
+        _fields(obj, set(fields) | {"snapshot"}, diagnostics)
+        if "snapshot" in obj:
+            snapshot = _object(obj["snapshot"])
+            _fields(snapshot, {"title", "description", "avatarUrl", "disappearingMessagesTimer",
+                               "accessControl", "version", "members", "membersPendingProfileKey",
+                               "membersPendingAdminApproval", "inviteLinkPassword",
+                               "announcementsOnly", "membersBanned", "terminated"}, diagnostics)
+            group = _typed_fields(snapshot, {"avatarUrl": "string", "version": "uint32",
+                                            "announcementsOnly": "bool", "terminated": "bool",
+                                            "inviteLinkPassword": "string"}, diagnostics)
+            for key, field in (("title", "title"), ("description", "descriptionText")):
+                if key in snapshot:
+                    attribute = _object(snapshot[key])
+                    _fields(attribute, {field}, diagnostics)
+                    group[key] = _optional_string(attribute, field)
+            members = []
+            for value in _array(snapshot, "members"):
+                member = _object(value)
+                schema = {"userId": "string", "role": "enum", "joinedAtVersion": "uint32",
+                          "labelEmoji": "string", "labelString": "string"}
+                _fields(member, set(schema), diagnostics)
+                members.append(_typed_fields(member, schema, diagnostics))
+            group["members"] = members
+            for key in ("membersPendingProfileKey", "membersPendingAdminApproval", "membersBanned",
+                        "accessControl", "disappearingMessagesTimer"):
+                if key in snapshot:
+                    group[key] = snapshot[key]
+                    diagnostics.add("uninterpreted-group-snapshot-field")
+            profile["snapshot"] = group
+        return profile
+    if variant == "self":
+        _fields(obj, {"avatarColor"}, diagnostics)
+        return _typed_fields(obj, {"avatarColor": "enum"}, diagnostics)
+    if variant == "releaseNotes":
+        _fields(obj, set(), diagnostics)
+        return {}
+    if variant == "callLink":
+        fields = {"rootKey": "string", "adminKey": "string", "name": "string",
+                  "restrictions": "enum", "expirationMs": "uint64"}
+        _fields(obj, set(fields), diagnostics)
+        return _typed_fields(obj, fields, diagnostics)
+    diagnostics.add("uninterpreted-recipient-variant")
+    return None
+
+
+def _account_profile(obj: dict[str, Any], diagnostics: set[str]) -> dict[str, Any]:
+    fields = {key: "string" for key in ("profileKey", "username", "givenName", "familyName",
+              "avatarUrlPath", "avatarUrl", "svrPin", "bioText", "bioEmoji")}
+    _fields(obj, set(fields) | {"usernameLink", "donationSubscriberData", "accountSettings",
+                                "backupsSubscriberData", "androidSpecificSettings"}, diagnostics)
+    profile = _typed_fields(obj, fields, diagnostics)
+    if "accountSettings" in obj:
+        settings = _object(obj["accountSettings"])
+        booleans = ("readReceipts", "sealedSenderIndicators", "typingIndicators", "linkPreviews",
+                    "notDiscoverableByPhoneNumber", "preferContactAvatars", "displayBadgesOnProfile",
+                    "keepMutedChatsArchived", "hasSetMyStoriesPrivacy", "hasViewedOnboardingStory",
+                    "storiesDisabled", "storyViewReceiptsEnabled", "hasSeenGroupStoryEducationSheet",
+                    "hasCompletedUsernameOnboarding", "optimizeOnDeviceStorage", "pinReminders",
+                    "allowSealedSenderFromAnyone", "allowAutomaticKeyVerification",
+                    "hasSeenAdminDeleteEducationDialog", "includeMutedChatsInBadge",
+                    "reactionNotifications", "notifyForCallsIfMuted", "notifyForMentionsIfMuted",
+                    "notifyForRepliesIfMuted", "showUnreadReminders", "notifyWhenContactJoins")
+        schema = {key: "bool" for key in booleans}
+        schema.update({key: "enum" for key in ("phoneNumberSharingMode", "defaultSentMediaQuality",
+                                              "appTheme", "callsUseLessDataSetting", "unreadBadgeType")})
+        schema.update({"universalExpireTimerSeconds": "uint32", "screenLockTimeoutMinutes": "uint32",
+                       "backupTier": "uint64"})
+        _fields(settings, set(schema) | {"preferredReactionEmoji", "defaultChatStyle",
+                                        "customChatColors", "autoDownloadSettings"}, diagnostics)
+        typed = _typed_fields(settings, schema, diagnostics)
+        if "preferredReactionEmoji" in settings:
+            reactions = _array(settings, "preferredReactionEmoji")
+            if any(not isinstance(value, str) for value in reactions):
+                raise InvalidRecord("invalid-preferred-reaction")
+            typed["preferredReactionEmoji"] = reactions
+        for key in ("defaultChatStyle", "customChatColors", "autoDownloadSettings"):
+            if key in settings:
+                diagnostics.add("uninterpreted-account-setting")
+        profile["accountSettings"] = typed
+    for key in ("usernameLink", "donationSubscriberData", "backupsSubscriberData", "androidSpecificSettings"):
+        if key in obj:
+            _object(obj[key])
+            diagnostics.add("uninterpreted-account-field")
+    return profile
+
+
+def _send_statuses(details: dict[str, Any], owner: str, namespace: str,
+                   diagnostics: set[str]) -> list[dict[str, Any]]:
+    choices = {"pending", "sent", "delivered", "read", "viewed", "skipped", "failed"}
+    result = []
+    for i, value in enumerate(_array(details, "sendStatus")):
+        obj = _object(value)
+        _fields(obj, {"recipientId", "timestamp"} | choices, diagnostics)
+        recipient = _identifier(obj, "recipientId")
+        state = _oneof(obj, choices, diagnostics)
+        sent = timestamp(obj, "timestamp")
+        _check_timestamp(sent, diagnostics, required=True)
+        result.append({"entity_id": f"{owner}:send-status:{i}", "recipient_id": recipient,
+                       "recipient_ref": f"{namespace}:recipient:{recipient}", "time": sent,
+                       "state": state, "details": obj.get(state) if state else None})
+    return result
+
+
 MESSAGE_VARIANTS = {"standardMessage", "contactMessage", "stickerMessage",
                     "remoteDeletedMessage", "updateMessage", "paymentNotification",
                     "giftBadge", "viewOnceMessage", "directStoryReplyMessage", "poll",
@@ -333,7 +498,10 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
                "direction": direction, "direction_status": "known" if direction else "missing",
                "direction_details": details, "variant": variant, "body": None,
                "body_ranges": [], "body_range_unit": "utf16-code-unit",
-               "attachments": [], "reactions": [], "quote": None, "revisions": []}
+               "attachments": [], "reactions": [], "quote": None, "revisions": [],
+               "send_statuses": _send_statuses(details, entity_id, namespace, diagnostics)}
+    _typed_fields(details, {"read": "bool", "sealedSender": "bool"}, diagnostics)
+    _typed_fields(obj, {"sms": "bool", "expireStartDate": "uint64", "expiresInMs": "uint64"}, diagnostics)
     if variant == "standardMessage":
         item = obj[variant]
         _fields(item, {"text", "attachments", "longText", "reactions", "quote", "linkPreview"}, diagnostics)
@@ -344,8 +512,17 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
         if "quote" in item:
             payload["quote"] = _quote(item["quote"], entity_id, namespace, diagnostics)
         if "linkPreview" in item:
-            payload["link_previews"] = _array(item, "linkPreview")
-            diagnostics.add("uninterpreted-link-preview")
+            previews = []
+            for index, value in enumerate(_array(item, "linkPreview")):
+                preview = _object(value)
+                _fields(preview, {"url", "title", "image", "description", "date"}, diagnostics)
+                typed = _typed_fields(preview, {"url": "string", "title": "string",
+                                               "description": "string", "date": "uint64"}, diagnostics)
+                if "image" in preview:
+                    typed["image"] = _attachment(preview["image"],
+                                                 f"{entity_id}:preview-image:{index}", diagnostics)
+                previews.append(typed)
+            payload["link_previews"] = previews
     elif variant == "poll":
         item = obj[variant]
         _fields(item, {"question", "options", "allowMultiple", "hasEnded", "reactions"}, diagnostics)
@@ -361,6 +538,7 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
                 _object(vote)
             if option.get("votes"):
                 diagnostics.add("uninterpreted-poll-votes")
+        _typed_fields(item, {"allowMultiple": "bool", "hasEnded": "bool"}, diagnostics)
         payload["poll"] = {"question": question, "options": options,
                            "allow_multiple": item.get("allowMultiple"),
                            "has_ended": item.get("hasEnded")}
@@ -382,12 +560,51 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
                                     "direction": call.get("direction"), "state": call.get("state"),
                                     "ringer_id": call.get("ringerRecipientId"),
                                     "started_by_id": call.get("startedCallRecipientId")})
+            _check_timestamp(payload["event"]["started"], diagnostics, required=True)
+            _check_timestamp(payload["event"]["ended"], diagnostics)
+            _typed_fields(call, {"callId": "uint64", "type": "enum", "direction": "enum",
+                                 "state": "enum", "ringerRecipientId": "uint64",
+                                 "startedCallRecipientId": "uint64", "read": "bool"}, diagnostics)
+        elif event == "groupChange":
+            group = update[event]
+            _fields(group, {"updates"}, diagnostics)
+            updates = []
+            for index, value in enumerate(_array(group, "updates")):
+                entry = _object(value)
+                if len(entry) != 1:
+                    raise InvalidRecord("invalid-group-update-envelope")
+                key, data = next(iter(entry.items()))
+                data = _object(data)
+                updates.append({"entity_id": f"{entity_id}:group-update:{index}",
+                                "type": key, "source": data})
+            payload["event"]["updates"] = updates
+            # The full source of every update is retained, but not all actor
+            # roles or group-update subtypes are interpreted yet.
+            diagnostics.add("uninterpreted-group-update-details")
+        elif event == "simpleUpdate":
+            data = update[event]
+            _fields(data, {"type"}, diagnostics)
+            payload["event"]["details"] = _typed_fields(data, {"type": "enum"}, diagnostics)
         else:
             diagnostics.add("uninterpreted-update")
+    elif variant == "viewOnceMessage":
+        item = obj[variant]
+        _fields(item, {"attachment", "reactions"}, diagnostics)
+        if "attachment" in item:
+            wrapper = _object(item["attachment"])
+            payload["attachments"].append(_attachment(wrapper.get("pointer"),
+                f"{entity_id}:attachment:0", diagnostics, wrapper))
+        payload["reactions"] = _reactions(item, entity_id, namespace, diagnostics)
+    elif variant == "adminDeletedMessage":
+        item = obj[variant]
+        _fields(item, {"adminId"}, diagnostics)
+        payload["event"] = {"entity_id": f"{entity_id}:event:0",
+                            "type": "adminDeletedMessage", "admin_id": _identifier(item, "adminId")}
     elif variant == "remoteDeletedMessage":
         _fields(obj[variant], set(), diagnostics)
     else:
         diagnostics.add("uninterpreted-message-variant")
+    payload["body_status"] = "known" if payload["body"] is not None else "not-exported"
     for index, value in enumerate(_array(obj, "revisions")):
         revision = _message(_object(value), f"{entity_id}:revision:{index}", namespace, diagnostics)
         revision["original_message_ref"] = entity_id
@@ -460,24 +677,29 @@ class CanonicalReader:
             entity = f"{namespace}:conversation:{native}"
             payload = {"entity_id": entity, "source_id": native, "recipient_id": recipient,
                        "recipient_ref": f"{namespace}:recipient:{recipient}"}
-            _fields(obj, {"id", "recipientId"}, diagnostics)
+            schema = {key: "bool" for key in (
+                "archived", "markedUnread", "dontNotifyForMentionsIfMuted", "notifyForCallsIfMuted",
+                "notifyForMentionsIfMuted", "notifyForRepliesIfMuted", "showUnreadReminders")}
+            schema.update({"pinnedOrder": "uint32", "expirationTimerMs": "uint64",
+                           "muteUntilMs": "uint64", "expireTimerVersion": "uint32"})
+            _fields(obj, set(schema) | {"id", "recipientId", "style"}, diagnostics)
+            payload["settings"] = _typed_fields(obj, schema, diagnostics)
+            if "style" in obj:
+                _object(obj["style"])
+                diagnostics.add("uninterpreted-chat-style")
         elif kind == "recipient":
             native = _identifier(obj, "id")
             variant = _oneof(obj, RECIPIENT_VARIANTS, diagnostics)
             entity = f"{namespace}:recipient:{native}"
             payload = {"entity_id": entity, "source_id": native, "variant": variant,
-                       "profile": obj.get(variant) if variant else None}
+                       "profile": _recipient_profile(variant, obj.get(variant, {}), diagnostics)}
             _fields(obj, {"id"} | RECIPIENT_VARIANTS, diagnostics)
-            if variant and obj[variant]:
-                diagnostics.add("uninterpreted-recipient-profile")
         elif kind == "chatItem":
             entity = f"{namespace}:message:{ordinal}"
             payload = _message(obj, entity, namespace, diagnostics)
         elif kind == "account":
             entity = f"{namespace}:account:0"
-            payload = {"entity_id": entity}
-            if obj:
-                diagnostics.add("uninterpreted-account")
+            payload = {"entity_id": entity, "profile": _account_profile(obj, diagnostics)}
         elif kind == "adHocCall":
             entity = f"{namespace}:call:{ordinal}"
             _fields(obj, {"callId", "recipientId", "state", "callTimestamp"}, diagnostics)
