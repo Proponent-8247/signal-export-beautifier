@@ -1,0 +1,234 @@
+"""Non-destructive private archive publication and explicit recovery."""
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import contextmanager
+from hashlib import sha256
+from pathlib import Path
+from uuid import uuid4
+
+from .acquisition import copy_inventory_file, snapshot, stream_digest, verify_snapshot
+from .canonical import CanonicalReader, InventoryEntry
+from .inventory_media import InventoryMedia, attachments, object_signatures
+from .manifest import (FORMAT_BYTES, HEX32, InvalidArchive, digest_string, make_manifest,
+                       parse_pointer, require, wire)
+from .private_workspace import PrivateDirectory
+from .relationships import RelationshipIndex
+from .securefs import SecureRoot, preflight_destination
+from .verify_archive import Verification, verify_generation
+
+
+class IncompleteArchive(InvalidArchive):
+    """Strict publication refused a raw-preserved but incomplete candidate."""
+
+
+def _nothing(stage):
+    pass
+
+
+def _write(stream, data):
+    if stream.write(data) != len(data):
+        raise OSError("short archive write")
+
+
+def _read(directory, name):
+    with directory.read_file(name) as stream:
+        return stream.read()
+
+
+def _pointer(root):
+    try:
+        return parse_pointer(_read(root, "CURRENT"))
+    except FileNotFoundError:
+        return None
+
+
+def _check_layout(root):
+    require(_read(root, "FORMAT") == FORMAT_BYTES, "not a private v1 archive root")
+    names = set(root.root.listdir())
+    require({"FORMAT", "LOCK", "generations"} <= names, "incomplete archive initialization")
+    for name in names - {"FORMAT", "LOCK", "generations", "CURRENT"}:
+        require(name.startswith("pending-") and HEX32.fullmatch(name[8:]), "unexpected archive-root entry")
+    with root.subdirectory("generations"):
+        pass
+
+
+@contextmanager
+def open_archive(destination: Path, *, create=False, parent: SecureRoot | None = None):
+    destination = Path(destination)
+    if create:
+        require(parent is not None and destination.parent == parent.path, "verified parent required")
+    try:
+        root = PrivateDirectory.open(destination)
+    except FileNotFoundError:
+        if not create:
+            raise
+        root = PrivateDirectory.create(parent, destination.name)
+        try:
+            root.write_bytes("LOCK", b"0")
+            with root.subdirectory("generations", create=True):
+                pass
+            root.write_bytes("FORMAT", FORMAT_BYTES)
+        except BaseException:
+            root.close()
+            raise
+    with root:
+        _check_layout(root)
+        yield root
+
+
+def _verified_pointer(root):
+    pointer = _pointer(root)
+    if pointer is None:
+        return None
+    result = verify_generation(root.path / "generations" / pointer["generation"],
+                               expected_sha256=pointer["manifest_sha256"])
+    require(result.valid, "current generation is invalid")
+    return pointer
+
+
+def _publish(root, generation, digest, fault):
+    pointer = {"generation": generation, "manifest_sha256": digest}
+    pending = "pending-" + uuid4().hex
+    root.write_bytes(pending, wire(pointer))
+    fault("pointer-staged")
+    root.rename_file(pending, "CURRENT", replace=True)
+    # Only return after rereading the published pointer.
+    require(_pointer(root) == pointer, "published pointer did not verify")
+    return pointer
+
+
+def _emit_generation(source, inventory, generation, fault):
+    by_name = {e.name: e for e in inventory.files}
+    unique = {}
+    for entry in inventory.files:
+        require(unique.setdefault(entry.sha256, entry).length == entry.length,
+                "conflicting raw object sizes")
+    files = []
+    with generation.subdirectory("objects", create=True) as objects:
+        for digest, entry in sorted(unique.items()):
+            with objects.create_file(digest) as sink:
+                copy_inventory_file(source, entry, sink)
+            files.append(InventoryEntry("objects/" + digest, entry.length, digest))
+        fault("objects-copied")
+        signatures = object_signatures(objects, unique.values())
+        media_index = InventoryMedia(inventory.files, signatures)
+        metadata = by_name["metadata.json"].sha256
+        main = by_name["main.jsonl"].sha256
+        with objects.read_file(metadata) as m, objects.read_file(main) as n:
+            reader = CanonicalReader(m, n)
+            index = RelationshipIndex.build(reader.namespace, reader.records())
+            namespace = reader.namespace
+        fault("records-indexed")
+        record_counts, media_counts = Counter(), Counter()
+        with objects.read_file(metadata) as m, objects.read_file(main) as n, \
+                generation.create_file("canonical.jsonl") as records, \
+                generation.create_file("media.jsonl") as media:
+            reader = CanonicalReader(m, n)
+            for record in reader.records():
+                resolved = index.resolve(record)
+                _write(records, wire(resolved))
+                record_counts[resolved.disposition] += 1
+                for attachment in attachments(resolved):
+                    result = media_index.resolve(attachment)
+                    _write(media, wire(result))
+                    media_counts[result["status"]] += 1
+        for name in ("canonical.jsonl", "media.jsonl"):
+            with generation.read_file(name) as stream:
+                length, digest = stream_digest(stream)
+            files.append(InventoryEntry(name, length, digest))
+    fault("records-written")
+    verify_snapshot(source, inventory)
+    fault("source-reconciled")
+    manifest = make_manifest(inventory, namespace, files, record_counts, media_counts)
+    raw = wire(manifest)
+    generation.write_bytes("manifest.json", raw)
+    fault("manifest-written")
+    return sha256(raw).hexdigest()
+
+
+def build_archive(source_path: Path, destination: Path, *, best_effort=False, fault=None):
+    """Build and verify a new generation; never modify previous generations.
+
+    The fault hook is an internal test seam. Any prepublication exception
+    leaves a previous CURRENT untouched; unreferenced candidates are retained.
+    """
+    fault = fault or _nothing
+    source_path, destination = Path(source_path), Path(destination)
+    with SecureRoot(source_path) as source:
+        preflight_destination(source, destination)
+        inventory = snapshot(source)
+        fault("inventory-frozen")
+        with SecureRoot(destination.parent) as parent:
+            require(source.identity not in parent.ancestors, "destination overlaps source")
+            with open_archive(destination, create=True, parent=parent) as root:
+                require(root.root.identity not in source.ancestors and
+                        source.identity not in root.root.ancestors, "archive overlaps source")
+                with root.lock_file("LOCK"):
+                    _verified_pointer(root)
+                    fault("previous-verified")
+                    generation_id = uuid4().hex
+                    with root.subdirectory("generations") as generations, \
+                            generations.subdirectory(generation_id, create=True) as generation:
+                        fault("candidate-created")
+                        digest = _emit_generation(source, inventory, generation, fault)
+                        path = generation.path
+                    result = verify_generation(path, expected_sha256=digest)
+                    require(result.valid, "candidate failed integrity verification")
+                    if result.status != "valid-complete" and not best_effort:
+                        raise IncompleteArchive("strict publication refused incomplete interpretation")
+                    fault("candidate-verified")
+                    verify_snapshot(source, inventory)
+                    preflight_destination(source, destination)
+                    root.verify()
+                    _publish(root, generation_id, digest, fault)
+                    return generation_id, result
+
+
+def verify_current(destination: Path, *, expected_sha256=None) -> Verification:
+    try:
+        with open_archive(destination) as root:
+            pointer = _pointer(root)
+            require(pointer is not None, "no published generation")
+            require(expected_sha256 is None or expected_sha256 == pointer["manifest_sha256"],
+                    "trusted manifest digest mismatch")
+            result = verify_generation(root.path / "generations" / pointer["generation"],
+                                       expected_sha256=pointer["manifest_sha256"])
+            require(_pointer(root) == pointer, "current pointer changed during verification")
+            return result
+    except (OSError, ValueError, RuntimeError):
+        return Verification("invalid", "current-generation-check-failed")
+
+
+def inspect_recovery(destination: Path):
+    """Classify candidates; never auto-promote or remove them."""
+    with open_archive(destination) as root, root.lock_file("LOCK"):
+        try:
+            current = _pointer(root)
+        except (ValueError, OSError):
+            current = None
+        results = []
+        with root.subdirectory("generations") as generations:
+            for name in generations.root.listdir():
+                require(HEX32.fullmatch(name), "unexpected generation name")
+                result = verify_generation(generations.path / name)
+                results.append({"generation": name, "status": result.status,
+                                "manifest_sha256": result.manifest_sha256,
+                                "current": current is not None and current["generation"] == name and
+                                           current["manifest_sha256"] == result.manifest_sha256})
+        return results
+
+
+def promote_generation(destination: Path, generation: str, expected_sha256: str, *,
+                       best_effort=False):
+    """Explicit recovery, with a caller-pinned candidate digest."""
+    require(isinstance(generation, str) and HEX32.fullmatch(generation) and
+            digest_string(expected_sha256), "valid generation and digest required")
+    with open_archive(destination) as root, root.lock_file("LOCK"):
+        result = verify_generation(root.path / "generations" / generation,
+                                   expected_sha256=expected_sha256)
+        require(result.valid, "recovery candidate is invalid")
+        if result.status != "valid-complete" and not best_effort:
+            raise IncompleteArchive("incomplete recovery candidate requires explicit best effort")
+        _publish(root, generation, expected_sha256, _nothing)
+        return result

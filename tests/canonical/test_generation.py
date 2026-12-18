@@ -1,0 +1,126 @@
+import base64
+from hashlib import sha256
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from signal_export_beautifier.generation import (build_archive, inspect_recovery,
+    promote_generation, verify_current, IncompleteArchive)
+from signal_export_beautifier.manifest import parse_manifest, parse_pointer, wire
+from signal_export_beautifier.verify_archive import verify_generation
+
+
+def row(value):
+    return json.dumps(value, separators=(",", ":")).encode() + b"\n"
+
+
+def fixture(directory, *, missing=False, unknown=False):
+    directory.mkdir()
+    (directory / "metadata.json").write_bytes(b'{"version":1}\r\n')
+    data = b"\x89PNG\r\n\x1a\nsynthetic"
+    digest = sha256(data).hexdigest()
+    location = directory / "files" / digest[:2]
+    location.mkdir(parents=True)
+    if not missing:
+        (location / (digest + ".png")).write_bytes(data)
+        (directory / "duplicate.bin").write_bytes(data)
+    rows = [{"version":"1"}, {"recipient":{"id":"1","self":{}}},
+            {"chat":{"id":"2","recipientId":"1"}},
+            {"chatItem":{"chatId":"2","authorId":"1","dateSent":"1700000000001",
+                         "outgoing":{},"standardMessage":{"text":{"body":"synthetic"},
+                         "attachments":[{"pointer":{"locatorInfo":{"size":len(data),
+                             "plaintextHash":base64.b64encode(bytes.fromhex(digest)).decode()}}}]}}}]
+    if unknown:
+        rows.append({"future":{"secret":"synthetic unknown"}})
+    (directory / "main.jsonl").write_bytes(b"".join(row(item) for item in rows))
+    return digest
+
+
+class GenerationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name).resolve()
+        self.source = self.base / "source"
+        self.destination = self.base / "archive"
+
+    def test_build_deduplicate_and_verify(self):
+        digest = fixture(self.source)
+        generation, result = build_archive(self.source, self.destination)
+        self.assertEqual(result.status, "valid-complete")
+        self.assertEqual(verify_current(self.destination).status, "valid-complete")
+        self.assertEqual(result.manifest["media_statuses"], {"resolved":1})
+        objects = self.destination / "generations" / generation / "objects"
+        self.assertEqual(len(list(objects.iterdir())), 3)
+        self.assertEqual(sha256((objects / digest).read_bytes()).hexdigest(), digest)
+        self.assertEqual(verify_current(self.destination, expected_sha256="0"*64).status, "invalid")
+
+    def test_strict_refusal_and_explicit_best_effort(self):
+        fixture(self.source, missing=True, unknown=True)
+        with self.assertRaises(IncompleteArchive):
+            build_archive(self.source, self.destination)
+        self.assertFalse((self.destination / "CURRENT").exists())
+        candidates = inspect_recovery(self.destination)
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["status"], "valid-incomplete")
+        with self.assertRaises(IncompleteArchive):
+            promote_generation(self.destination, candidates[0]["generation"],
+                               candidates[0]["manifest_sha256"])
+        promote_generation(self.destination, candidates[0]["generation"],
+                           candidates[0]["manifest_sha256"], best_effort=True)
+        self.assertEqual(verify_current(self.destination).status, "valid-incomplete")
+
+    def test_fault_at_each_prepublication_stage_preserves_current(self):
+        fixture(self.source)
+        first, _ = build_archive(self.source, self.destination)
+        original = (self.destination / "CURRENT").read_bytes()
+        stages = ("inventory-frozen", "previous-verified", "candidate-created",
+                  "objects-copied", "records-indexed", "records-written", "source-reconciled",
+                  "manifest-written", "candidate-verified", "pointer-staged")
+        for stage in stages:
+            def fault(point):
+                if point == stage:
+                    raise OSError("synthetic interruption")
+            with self.subTest(stage=stage), self.assertRaises(OSError):
+                build_archive(self.source, self.destination, fault=fault)
+            self.assertEqual((self.destination / "CURRENT").read_bytes(), original)
+            self.assertEqual(verify_current(self.destination).status, "valid-complete")
+        next_id, _ = build_archive(self.source, self.destination)
+        self.assertNotEqual(next_id, first)
+        self.assertTrue((self.destination / "generations" / first).exists())
+
+    def test_tamper_missing_extra_and_forged_mapping(self):
+        fixture(self.source)
+        generation, result = build_archive(self.source, self.destination)
+        root = self.destination / "generations" / generation
+        original = (root / "canonical.jsonl").read_bytes()
+        (root / "canonical.jsonl").write_bytes(original + b"{}\n")
+        self.assertEqual(verify_current(self.destination).status, "invalid")
+        (root / "canonical.jsonl").write_bytes(original)
+        extra = root / "unexpected"
+        extra.write_bytes(b"extra")
+        self.assertEqual(verify_current(self.destination).status, "invalid")
+        extra.unlink()
+        rows = original.splitlines()
+        first = json.loads(rows[0])
+        first["raw"]["offset"] = 1
+        forged = wire(first) + b"\n".join(rows[1:]) + b"\n"
+        (root / "canonical.jsonl").write_bytes(forged)
+        manifest = result.manifest
+        for entry in manifest["files"]:
+            if entry["path"] == "canonical.jsonl":
+                entry.update(length=len(forged), sha256=sha256(forged).hexdigest())
+        (root / "manifest.json").write_bytes(wire(manifest))
+        self.assertEqual(verify_generation(root).status, "invalid")
+
+    def test_source_mutation_and_overlap_rejected(self):
+        fixture(self.source)
+        with self.assertRaises(OSError):
+            build_archive(self.source, self.source / "bad")
+        def fault(point):
+            if point == "candidate-verified":
+                (self.source / "main.jsonl").write_bytes(b"changed")
+        with self.assertRaises(RuntimeError):
+            build_archive(self.source, self.destination, fault=fault)
+        self.assertFalse((self.destination / "CURRENT").exists())
