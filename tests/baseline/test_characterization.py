@@ -361,6 +361,29 @@ class Baseline(unittest.TestCase):
         self.assertEqual(self.app.PROJECT_RELEASE, "v1.0.0")
         self.assertFalse((BASELINE_ROOT / "pyproject.toml").exists())
 
+    def test_schema_profile_v1_legacy_header_and_reaction(self):
+        source = write_export(self.root / "desktop-v1", "desktop-v1")
+        parsed = self.app.parse_export(source)
+        self.assertEqual(parsed.metadata, {"version": 1})
+        self.assertEqual(parsed.version_records, ["1"])
+        self.assertEqual(parsed.total_lines, 9)
+        self.assertEqual(set(parsed.chats), {"10"})
+        self.assertEqual(set(parsed.recipients), {"1", "2"})
+        self.assertEqual(len(parsed.chat_items_by_chat_id["10"]), 2)
+        # The legitimate multikey header is classified as noncanonical;
+        # modern oneof frame names are retained only in legacy diagnostics.
+        self.assertEqual([row["line"] for row in parsed.unknown_records], [1, 8, 9])
+        first = parsed.chat_items_by_chat_id["10"][0]
+        self.assertEqual(self.app.parse_ts(first["dateSent"]), 1700000000)
+        self.assertEqual(self.app.extract_reactions(first), [{"emoji": "x", "author": ""}])
+
+    def test_seb_031_poll_disguised_as_ordinary_message(self):
+        # The source schema defines a distinct poll oneof and structured
+        # question/options. The legacy classifier calls it a normal message.
+        item = json.loads(FIXTURES["desktop-v1.jsonl"].splitlines()[6])["chatItem"]
+        self.assertEqual(self.app.detect_item_kind(item), "message")
+        self.assertEqual(self.app.choose_message_text(item), "")
+
     def test_invalid_utf8_and_bom_characterization(self):
         invalid = write_export(self.root / "invalid", "invalid")
         with self.assertRaises(UnicodeDecodeError):
