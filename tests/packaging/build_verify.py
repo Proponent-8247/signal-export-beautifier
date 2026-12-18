@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import csv
+from datetime import datetime, timezone
 from email.parser import BytesParser
 from hashlib import sha256
 import gzip
@@ -57,24 +58,73 @@ def source_copy(path):
         shutil.copyfile(ROOT/"src"/PACKAGE/name,target)
 
 
+def normalize_generated(name,data):
+    """Only generated build metadata is normalized; product bytes stay exact."""
+    value=data.replace(b"\r\n",b"\n")
+    if name.endswith("/SOURCES.txt"):
+        value=b"\n".join(sorted(value.replace(b"\\",b"/").splitlines()))+b"\n"
+    return value
+
+
+def normalize_wheel(raw,target):
+    # Stored ZIP entries avoid compression-library/OS variation. Recompute
+    # RECORD after normalizing generated metadata, not product payload.
+    with zipfile.ZipFile(raw) as archive:
+        names=archive.namelist()
+        require(len(names)==len(set(names)),"duplicate raw wheel entry")
+        payload={}
+        record=None
+        for name in names:
+            valid_name(name)
+            if name.endswith(".dist-info/RECORD"):
+                require(record is None,"multiple wheel RECORD files")
+                record=name
+                continue
+            data=archive.read(name)
+            if ".dist-info/" in name and not name.endswith("/licenses/LICENSE"):
+                data=normalize_generated(name,data)
+            payload[name]=data
+        require(record is not None,"wheel RECORD missing")
+        out=io.StringIO(newline="")
+        writer=csv.writer(out,lineterminator="\n")
+        for name in sorted(payload):
+            data=payload[name]
+            digest=base64.urlsafe_b64encode(sha256(data).digest()).decode().rstrip("=")
+            writer.writerow((name,"sha256="+digest,len(data)))
+        writer.writerow((record,"",""))
+        payload[record]=out.getvalue().encode("utf-8")
+        stamp=datetime.fromtimestamp(EPOCH,timezone.utc).timetuple()[:6]
+        with zipfile.ZipFile(target,"w",compression=zipfile.ZIP_STORED) as output:
+            for name,data in sorted(payload.items()):
+                info=zipfile.ZipInfo(name,date_time=stamp)
+                info.create_system=3
+                info.external_attr=0o100644<<16
+                info.compress_type=zipfile.ZIP_STORED
+                output.writestr(info,data)
+
+
 def normalize_sdist(raw,target):
     """Setuptools' tar metadata is not deterministic; normalize exact members."""
     with tarfile.open(raw,"r:gz") as archive:
         members=archive.getmembers()
         names=[m.name for m in members]
         require(len(names)==len(set(names)),"duplicate sdist member")
-        with target.open("wb") as output, gzip.GzipFile(filename="",mode="wb",fileobj=output,mtime=EPOCH) as compressed:
+        with target.open("wb") as output, gzip.GzipFile(filename="",mode="wb",fileobj=output,mtime=EPOCH,compresslevel=0) as compressed:
             with tarfile.open(fileobj=compressed,mode="w",format=tarfile.PAX_FORMAT) as out:
                 for m in sorted(members,key=lambda v:v.name):
                     valid_name(m.name)
                     require(m.isdir() or m.isfile(),"unexpected sdist member type")
                     clean=tarfile.TarInfo(m.name)
                     clean.type=m.type
-                    clean.size=m.size if m.isfile() else 0
+                    data=archive.extractfile(m).read() if m.isfile() else b""
+                    leaf="/".join(PurePosixPath(m.name).parts[1:])
+                    if m.isfile() and (leaf in {"PKG-INFO","setup.cfg"} or ".egg-info/" in leaf):
+                        data=normalize_generated(leaf,data)
+                    clean.size=len(data)
                     clean.mode=0o755 if m.isdir() else 0o644
                     clean.mtime=EPOCH
                     clean.uid=clean.gid=0
-                    out.addfile(clean,archive.extractfile(m) if m.isfile() else None)
+                    out.addfile(clean,io.BytesIO(data) if m.isfile() else None)
 
 
 def inspect_sdist(path):
@@ -135,7 +185,7 @@ def build_once(base):
     sdist,=list((source/"dist").glob("*.tar.gz"))
     target=out/sdist.name
     normalize_sdist(sdist,target)
-    shutil.copyfile(wheel,out/wheel.name)
+    normalize_wheel(wheel,out/wheel.name)
     inspect_sdist(target)
     inspect_wheel(out/wheel.name)
     return out
@@ -155,6 +205,9 @@ def main():
             require(data==(second/artifact.name).read_bytes(),"nonreproducible artifact: "+artifact.name)
             (output/artifact.name).write_bytes(data)
             print(json.dumps({"artifact":artifact.name,"bytes":len(data),"sha256":sha256(data).hexdigest()},sort_keys=True))
+            if artifact.suffix==".whl":
+                with zipfile.ZipFile(artifact) as zip_file:
+                    print(json.dumps({"wheel_member_hashes":{n:sha256(zip_file.read(n)).hexdigest() for n in sorted(zip_file.namelist())}},sort_keys=True))
         # Rebuild from the normalized sdist, not the checkout.
         sdist,=list(output.glob("*.tar.gz"))
         extracted=base/"from-sdist"
@@ -164,8 +217,10 @@ def main():
         source,=list(extracted.iterdir())
         run("-c","from setuptools.build_meta import build_wheel;build_wheel('dist')",cwd=source)
         rebuilt,=list((source/"dist").glob("*.whl"))
-        inspect_wheel(rebuilt)
-        require(rebuilt.read_bytes()==(output/rebuilt.name).read_bytes(),"sdist rebuild differs")
+        normalized=base/rebuilt.name
+        normalize_wheel(rebuilt,normalized)
+        inspect_wheel(normalized)
+        require(normalized.read_bytes()==(output/rebuilt.name).read_bytes(),"sdist rebuild differs")
         print("Reproducible wheel and normalized sdist; isolated sdist rebuild identical.")
 
 
