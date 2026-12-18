@@ -1,0 +1,46 @@
+name: Frozen baseline characterization
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'tests/baseline/**'
+      - '.github/workflows/baseline.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  characterize:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        python: ['3.11', '3.12', '3.13', '3.14']
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Verify test and baseline identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git -c core.autocrlf=false worktree add --detach "$RUNNER_TEMP/seb-baseline" af88b54a015017b5618c59f9d6d60d0cd2e39145
+          test "$(git -C "$RUNNER_TEMP/seb-baseline" rev-parse HEAD)" = af88b54a015017b5618c59f9d6d60d0cd2e39145
+          python --version
+      - name: Characterize frozen legacy behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SEB_BASELINE_ROOT="$RUNNER_TEMP/seb-baseline"
+          python -m unittest discover -s tests/baseline -v
