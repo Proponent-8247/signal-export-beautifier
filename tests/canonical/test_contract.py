@@ -1,0 +1,51 @@
+import hashlib
+import io
+import unittest
+from decimal import Decimal
+from fixtures import (METADATA, MAIN, METADATA_SHA, MAIN_SHA, NAMESPACE,
+                      EXPECTED_SPANS, EXPECTED_DISPOSITIONS)
+from signal_export_beautifier.canonical import CanonicalReader, canonical_json, timestamp
+
+
+class ContractTests(unittest.TestCase):
+    def scan(self, metadata=METADATA, main=MAIN):
+        reader = CanonicalReader(io.BytesIO(metadata), io.BytesIO(main))
+        return reader, list(reader.records())
+
+    def test_exact_inventory(self):
+        self.assertEqual(hashlib.sha256(METADATA).hexdigest(), METADATA_SHA)
+        self.assertEqual(hashlib.sha256(MAIN).hexdigest(), MAIN_SHA)
+        reader, records = self.scan()
+        self.assertEqual(reader.namespace, NAMESPACE)
+        self.assertEqual([(r.raw.offset, r.raw.length, r.raw.sha256) for r in records[1:]],
+                         list(EXPECTED_SPANS))
+        self.assertEqual([r.raw.ordinal for r in records[1:]], list(range(1, 11)))
+        self.assertEqual([r.disposition for r in records], list(EXPECTED_DISPOSITIONS))
+        self.assertEqual(len({r.id for r in records}), 11)
+        self.assertFalse(reader.summary.interpretation_complete)
+
+    def test_exact_message_values(self):
+        _, records = self.scan()
+        a, b = records[5].payload, records[6].payload
+        self.assertEqual(a["body"], "  a\r\n\0  ")
+        self.assertEqual(a["body_ranges"], [{"start": 0, "length": 1, "style": "BOLD"}])
+        self.assertEqual(a["sent"]["utc_ms"], "1700000000123")
+        self.assertEqual(b["sent"]["utc_ms"], "1700000000456")
+        self.assertEqual(a["received"]["utc_ms"], "0")
+        self.assertNotEqual(a["entity_id"], b["entity_id"])
+        self.assertEqual(a["reactions"][0]["sent"]["utc_ms"], "1700000000124")
+        self.assertEqual(b["quote"]["target_sent"]["utc_ms"], "1700000000123")
+        self.assertEqual(b["quote"]["resolution"], "unresolved")
+        self.assertEqual(records[7].source["future"]["number"], Decimal("1.234567890123456789"))
+        self.assertIn("1.234567890123456789", canonical_json(records[7]))
+
+    def test_unsupported_version_never_interprets_frames(self):
+        reader, records = self.scan(metadata=b'{"version":2}')
+        self.assertTrue(all(r.disposition != "interpreted" for r in records))
+        self.assertFalse(reader.summary.interpretation_complete)
+
+    def test_timestamp_units_and_invalid(self):
+        self.assertEqual(timestamp({"dateSent": "0"}, "dateSent")["status"], "known")
+        self.assertEqual(timestamp({}, "dateSent")["status"], "missing")
+        for value in (False, None, -1, "1.0", "01", "18446744073709551616"):
+            self.assertEqual(timestamp({"dateSent": value}, "dateSent")["status"], "invalid")
