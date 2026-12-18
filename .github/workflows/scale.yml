@@ -9,10 +9,22 @@ on:
 permissions:
   contents: read
 jobs:
-  scale-100k:
+  scale:
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - messages: 100000
+            media: 1073741824
+            rss: 1024
+            browser: true
+          - messages: 1000000
+            media: 10737418240
+            rss: 2048
+            browser: false
     env:
       PYTHONPATH: src
       PYTHONUTF8: '1'
@@ -24,4 +36,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: df -h && lscpu && free -h
-      - run: python tests/scale/benchmark.py --messages 100000 --media-bytes 1073741824 --max-rss-mib 1024
+      - if: matrix.browser
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r requirements-browser.lock
+      - if: matrix.browser
+        run: python -m playwright install --with-deps chromium firefox
+      - name: Run full preservation and export workload
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "${{ matrix.browser }}" = "true" ]; then args+=(--browser); fi
+          python tests/scale/benchmark.py --messages ${{ matrix.messages }} --media-bytes ${{ matrix.media }} --max-rss-mib ${{ matrix.rss }} "${args[@]}"

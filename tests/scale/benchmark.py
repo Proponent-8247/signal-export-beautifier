@@ -76,6 +76,7 @@ def main():
     parser.add_argument("--media-bytes",type=int,required=True)
     parser.add_argument("--max-rss-mib",type=int,required=True)
     parser.add_argument("--work-root",type=Path)
+    parser.add_argument("--browser",action="store_true",help="Measure offline Chromium/Firefox UI latency")
     args=parser.parse_args()
     if args.messages<1 or args.media_bytes<0 or args.max_rss_mib<1:
         parser.error("invalid workload")
@@ -120,10 +121,21 @@ def main():
         report["peak_rss_mib"]=rss_mib()
         report["manifest_sha256"]=result.manifest_sha256
         report["derivative_manifest_sha256"]=derivative.manifest_sha256
+        report["source_bytes"]=sum(p.stat().st_size for p in source.rglob("*") if p.is_file())
+        report["archive_bytes"]=sum(p.stat().st_size for p in archive.rglob("*") if p.is_file())
+        report["derivative_bytes"]=sum(p.stat().st_size for p in view.rglob("*") if p.is_file())
+        report["build_messages_per_second"]=args.messages/report["build_seconds"]
+        report["export_messages_per_second"]=args.messages/report["export_seconds"]
         report["within_rss_limit"]=report["peak_rss_mib"]<=args.max_rss_mib
         print(json.dumps({"result":report},sort_keys=True),flush=True)
         if not report["within_rss_limit"]:
             raise SystemExit("RSS budget exceeded")
+        if args.browser:
+            from browser_latency import measure
+            for result in measure(view,args.messages):
+                print(json.dumps({"browser_result":result},sort_keys=True),flush=True)
+                if not result["within_limits"]:
+                    raise SystemExit("browser scale budget exceeded")
 
 
 if __name__=="__main__":
