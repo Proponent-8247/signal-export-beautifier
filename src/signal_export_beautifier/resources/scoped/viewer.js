@@ -6,7 +6,11 @@
   const rows = el("messages");
   const pageSize = 100;
   const recipients = new Map(view.recipients.map(r => [r.id, r.label]));
-  const location = new Map(index.map(r => [r.id,r]));
+  const location = new Map();
+  for(const row of index) {
+    location.set(row.id,row);
+    for(const id of row.revision_ids)location.set(id,row);
+  }
   const cache = new Map();
   let loadQueue = Promise.resolve();
   let matches = [], page = 0, epoch = 0, formatter, dayFormatter;
@@ -71,10 +75,13 @@
       parent.append(link,text("br",""));
     } else parent.append(text("p",attachment.label+" — "+attachment.state,"time"));
   }
-  function message(m,revision=false) {
+  function contains(m,id) {
+    return m.id===id||m.revisions.some(r=>contains(r,id));
+  }
+  function message(m,revision=false,highlight=null) {
     const node=document.createElement(revision?"div":"article");
     node.className=revision?"revision":"message"+(m.direction==="outgoing"?" outgoing":"");
-    if(!revision)node.id=m.id;
+    node.id=m.id;
     node.append(text("div",sender(m.author_id),"sender"),text("div",stamp(m.sent),"time"));
     if(m.variant!=="standardMessage")node.append(text("div",m.variant,"variant"));
     if(m.interpretation==="incomplete")node.append(text("p","Partially interpreted record","warning"));
@@ -111,7 +118,9 @@
     }
     if(m.revisions.length) {
       const info=document.createElement("details");info.append(text("summary",m.revisions.length+" revisions"));
-      info.addEventListener("toggle",()=>{if(info.open&&info.children.length===1)for(const r of m.revisions)info.append(message(r,true));});
+      const expand=()=>{if(info.children.length===1)for(const r of m.revisions)info.append(message(r,true,highlight));};
+      info.addEventListener("toggle",()=>{if(info.open)expand();});
+      if(highlight&&m.revisions.some(r=>contains(r,highlight))){expand();info.open=true;}
       node.append(info);
     }
     return node;
@@ -137,7 +146,7 @@
         if(!m||m.id!==item.id)throw Error("Index mismatch");
         const date=day(item.sent)||"Unknown date";
         if(date!==priorDay){fragment.append(text("div",date,"date-divider"));priorDay=date;}
-        fragment.append(message(m));
+        fragment.append(message(m,false,highlight));
       }
       if(token!==epoch)return;
       rows.replaceChildren(fragment);
@@ -147,22 +156,23 @@
   function filters(reset=true,highlight=null) {
     try{setZone();el("zone").setCustomValidity("");}catch(error){el("zone").setCustomValidity("Use a valid IANA time zone");el("zone").reportValidity();return;}
     const query=el("query").value.toLocaleLowerCase(),chat=el("conversation").value,author=el("sender").value;
-    const from=el("from-date").value,to=el("to-date").value;
+    const from=el("from-date").value,to=el("to-date").value,kind=el("kind").value;
     matches=index.filter(r=>{
       if(chat&&r.conversation_id!==chat||author&&r.author_id!==author)return false;
+      if(kind&&!r.kinds.includes(kind))return false;
       if(query&&!r.text.toLocaleLowerCase().includes(query))return false;
       if(from||to){const d=day(r.sent);if(!d||from&&d<from||to&&d>to)return false;}
       return true;
     });
     if(reset)page=0;
-    if(highlight){const pos=matches.findIndex(r=>r.id===highlight);if(pos>=0)page=Math.floor(pos/pageSize);}
+    if(highlight){const pos=matches.findIndex(r=>r.id===highlight||r.revision_ids.includes(highlight));if(pos>=0)page=Math.floor(pos/pageSize);}
     render(highlight);
   }
   function jump(id) {
     const target=location.get(id);if(!target)return;
     el("conversation").value=target.conversation_id;
-    for(const id of ["query","sender","from-date","to-date"])el(id).value="";
-    filters(true,target.id);
+    for(const id of ["query","sender","from-date","to-date","kind"])el(id).value="";
+    filters(true,id);
   }
   option(el("conversation"),"","All conversations");
   for(const c of view.conversations)option(el("conversation"),c.id,c.title+" ("+c.message_count+")");
@@ -171,7 +181,7 @@
   el("notice").textContent=(view.header.complete?"Verified scoped view. ":"Incomplete interpretation. ")+view.header.notices.join(" ");
   el("summary").textContent=view.header.message_count+" messages · "+view.conversations.length+" conversations";
   el("apply").addEventListener("click",()=>filters());
-  el("clear").addEventListener("click",()=>{for(const id of ["query","sender","from-date","to-date"])el(id).value="";filters();});
+  el("clear").addEventListener("click",()=>{for(const id of ["query","sender","from-date","to-date","kind"])el(id).value="";filters();});
   el("conversation").addEventListener("change",()=>filters());
   el("query").addEventListener("keydown",event=>{if(event.key==="Enter")filters();});
   el("previous").addEventListener("click",()=>{if(page>0){page--;render();}});

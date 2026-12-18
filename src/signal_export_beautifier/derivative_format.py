@@ -27,9 +27,24 @@ def assignment(name, value):
 
 def search_entry(message, chunk, slot, labels):
     values = []
+    revision_ids = []
+    kinds = set()
     pending = [message]
     while pending:
         item = pending.pop()
+        if item is not message:
+            revision_ids.append(item["id"])
+            kinds.add("revisions")
+        if item["attachments"]:
+            kinds.add("media")
+        if item["reactions"]:
+            kinds.add("reactions")
+        if "poll" in item:
+            kinds.add("polls")
+        if "event" in item:
+            kinds.add("events")
+            if item["event"]["type"] in {"individualCall", "groupCall"}:
+                kinds.add("calls")
         for v in (item.get("body"), labels.get(item.get("author_id")), item.get("variant")):
             if isinstance(v, str):
                 values.append(v)
@@ -55,6 +70,7 @@ def search_entry(message, chunk, slot, labels):
         pending.extend(reversed(item["revisions"]))
     return {"id": message["id"], "conversation_id": message["conversation_id"],
             "author_id": message["author_id"], "sent": message["sent"]["utc_ms"],
-            "chunk": chunk, "slot": slot, "text": "\n".join(values)}
+            "chunk": chunk, "slot": slot, "revision_ids": revision_ids, "kinds": sorted(kinds),
+            "text": "\n".join(values)}
 
 

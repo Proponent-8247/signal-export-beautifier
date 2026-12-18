@@ -1,5 +1,8 @@
 """Exercise verified derivatives in actual Chromium and Firefox engines."""
 import functools
+import base64
+from datetime import datetime, timezone
+from hashlib import sha256
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -29,13 +32,35 @@ class OfflineViewerTests(unittest.TestCase):
             {"recipient":{"id":"1","self":{}}},
             {"chat":{"id":"2","recipientId":"1"}},
         ]
+        old_stamp=str(int(datetime(2022,1,1,0,30,tzinfo=timezone.utc).timestamp()*1000))
+        dst_stamps=[str(int(datetime(2023,11,5,h,30,tzinfo=timezone.utc).timestamp()*1000)) for h in (7,8)]
+        active=b"<html><script>window.attachmentCanary=1</script></html>"
+        digest=sha256(active).hexdigest()
+        media=source/"files"/digest[:2]
+        media.mkdir(parents=True)
+        (media/(digest+".html")).write_bytes(active)
         for i in range(300):
             body = f"test {i:03d}"
             if i == 299:
                 body += " <script>window.syntheticCanary=1</script>"
-            rows.append({"chatItem":{"chatId":"2","authorId":"1",
-                         "dateSent":str(1700000000000+i),"outgoing":{},
-                         "standardMessage":{"text":{"body":body}}}})
+            record={"chatId":"2","authorId":"1","dateSent":str(1700000000000+i),
+                    "outgoing":{},"standardMessage":{"text":{"body":body}}}
+            if i in (1,2,3):
+                record["dateSent"]=[old_stamp,*dst_stamps][i-1]
+            if i==10:
+                record["revisions"]=[{"chatId":"2","authorId":"1","dateSent":"1699999999000","outgoing":{},
+                    "standardMessage":{"text":{"body":"old revision target"}}}]
+            if i==200:
+                record["standardMessage"]["quote"]={"authorId":"1","targetSentTimestamp":"1699999999000"}
+            if i==20:
+                del record["standardMessage"]
+                record["updateMessage"]={"individualCall":{"type":"VIDEO_CALL","direction":"OUTGOING",
+                    "state":"ACCEPTED","startedCallTimestamp":record["dateSent"]}}
+            if i==30:
+                record["standardMessage"]["attachments"]=[{"pointer":{"fileName":"danger.html",
+                    "contentType":"text/html","locatorInfo":{"size":len(active),
+                    "plaintextHash":base64.b64encode(bytes.fromhex(digest)).decode()}}}]
+            rows.append({"chatItem":record})
         with (source / "main.jsonl").open("wb") as stream:
             for row in rows:
                 stream.write(json.dumps(row,separators=(",",":")).encode()+b"\n")
@@ -43,7 +68,7 @@ class OfflineViewerTests(unittest.TestCase):
         _, result = build_archive(source, archive)
         chat = result.manifest["namespace"] + ":conversation:2"
         bundle = cls.base / "view"
-        export_bundle(archive, bundle, ProjectionPolicy((chat,)))
+        export_bundle(archive, bundle, ProjectionPolicy((chat,),include_media=True))
         cls.bundle = cls.base / "moved-view"
         bundle.rename(cls.bundle)
         cls.playwright = sync_playwright().start()
@@ -91,6 +116,38 @@ class OfflineViewerTests(unittest.TestCase):
         page.locator("#apply").click()
         expect(messages).to_have_count(0)
         expect(page.locator("#results")).to_contain_text("0 matching messages")
+        page.locator("#clear").click()
+        page.locator("#kind").select_option("calls")
+        page.locator("#apply").click()
+        expect(messages).to_have_count(1)
+        expect(messages.first).to_contain_text("VIDEO_CALL")
+        page.locator("#kind").select_option("media")
+        page.locator("#apply").click()
+        expect(messages).to_have_count(1)
+        link=messages.first.locator("a[download]")
+        expect(link).to_have_count(1)
+        self.assertTrue(link.get_attribute("href").endswith(".bin"))
+        expect(messages.first.locator("iframe,object,embed,img,script")).to_have_count(0)
+        self.assertIsNone(page.evaluate("window.attachmentCanary ?? null"))
+        page.locator("#clear").click()
+        page.locator("#query").fill("test 200")
+        page.locator("#apply").click()
+        expect(messages).to_have_count(1)
+        messages.first.get_by_role("button",name="Jump to quoted message").click()
+        expect(page.locator(".revision.highlight")).to_contain_text("old revision target")
+        page.locator("#clear").click()
+        page.locator("#from-date").fill("2021-12-31")
+        page.locator("#to-date").fill("2021-12-31")
+        page.locator("#apply").click()
+        expect(messages).to_have_count(1)
+        expect(messages.first.locator(".time")).to_contain_text("2021")
+        page.locator("#from-date").fill("2023-11-05")
+        page.locator("#to-date").fill("2023-11-05")
+        page.locator("#apply").click()
+        expect(messages).to_have_count(2)
+        stamps=messages.locator(".time").all_text_contents()
+        self.assertTrue(all("01:30" in v for v in stamps),stamps)
+        self.assertNotEqual(stamps[0],stamps[1])
         self.assertEqual(errors, [])
         prefix = url.rsplit("/", 1)[0] + "/"
         # Firefox does not emit request events for local file:// loads.

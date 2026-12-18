@@ -39,13 +39,17 @@ Derivatives are published to a new directory; an existing destination is refused
 
 Strict mode refuses incomplete interpretation. Explicit `--best-effort` permits a marked incomplete generation or derivative after review and returns exit status 3. Unknown source variants are retained in the private raw objects, not silently converted to supported messages.
 
+The offline viewer offers conversation, sender, local date range and content-type filters, plus exact text search across all pages. Search includes supported displayed text, revision and quote text, reactions, poll options/voters and event labels; it is not a search of the complete private metadata or attachment contents. A single matching parent message may contain multiple matching revisions. Quote jumps reveal an included revision when the resolved target is a revision. Time-zone display includes the year, milliseconds, and zone offset or abbreviation; input timestamps remain unchanged. Calls and media filters show corresponding messages, and attachments are inert downloads, not active previews.
+
+Preview archive and derivative formats are version-bound; keep the original export and rebuild into a new disjoint destination when the application version changes. An earlier preview is not silently migrated. The build flag `--reuse-verified` may reuse an existing verified matching generation; changed inputs or incompatible versions cannot use that shortcut.
+
 The old one-step rendering flags are intentionally rejected before any writes. Use the build/list/export sequence instead. There is no automatic conversion of legacy output directories. The old renderer and its inherited artwork are preserved in repository history, not distributed as an alternate insecure execution path.
 
 ## Privacy, verification and limitations
 
 Never share the private archive. It can include keys, profiles, unrelated conversations, and other sensitive source bytes. Private workspaces use restrictive permissions and handle-relative access checks; these are not encryption. Protect the source and archive with appropriate encryption and access controls. List and export verify the pinned manifest, original record streams and canonical/media ledgers; export additionally verifies each emitted media blob. They deliberately do not reread unrelated raw objects. Use the private archive verify command for whole-archive integrity. A complete scoped derivative does not certify all private objects. Derivatives are scoped, not necessarily anonymous: content itself may identify participants. Verify a derivative against a trusted manifest hash before relying on its integrity. A hash proves byte consistency, not authenticity of the original messages.
 
-Supported source formats are explicitly interpreted; the current adapter covers a source-derived Signal Desktop v1 export schema. Actual exporter-produced compatibility and additional record variants require further evidence. Unsupported or ambiguous data fail closed in strict mode. Local viewing does not require an online service. Browser support, performance, security and compatibility must be established by the acceptance gates.
+Supported source formats are explicitly interpreted; the current adapter covers a source-derived Signal Desktop v1 export schema. CI additionally checks the pinned libsignal synthetic exporter golden fixture. A live Desktop export and additional record variants require further evidence. Unsupported or ambiguous data fail closed in strict mode. Local viewing does not require an online service. Browser support, performance, security and compatibility must be established by the acceptance gates.
 
 ## Architecture and license
 
