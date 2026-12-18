@@ -1,0 +1,271 @@
+"""Strict derivative file, scope, and data-index verification without executing JS."""
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import ExitStack
+from hashlib import sha256
+from itertools import zip_longest
+from pathlib import Path
+import re
+
+from .acquisition import stream_digest
+from .canonical import decode_json
+from .derivative import (ASSETS, CHUNK_SIZE, DERIVATIVE_FORMAT, EXPORTERS,
+                         asset_bytes, assignment, js_value, search_entry)
+from .manifest import (UnsupportedArchive, digest_string, keys, nonnegative,
+                       parse_wire, read_rows, require, wire)
+from .private_workspace import PrivateDirectory
+from .verify_archive import Verification
+
+_ID = {kind: re.compile(kind + r"-[1-9][0-9]*\Z")
+       for kind in ("chat", "message", "recipient")}
+_HEADER = {"schema","policy","mode","complete","conversation_count","message_count",
+           "media_included","owner_hidden","literal_redaction","warnings","notices"}
+_MESSAGE = {"id","conversation_id","author_id","sent","direction","variant","body","body_ranges",
+            "reactions","attachments","revisions","quote"}
+_OPTIONAL = {"interpretation","received","server_sent","poll","event","delivery"}
+_STATES = {"known","missing","invalid","ambiguous"}
+
+
+def _string(value):
+    return isinstance(value, str)
+
+
+def _id(value, kind):
+    return isinstance(value, str) and _ID[kind].fullmatch(value) is not None
+
+
+def _time(value):
+    keys(value, {"status","utc_ms"})
+    require(value["status"] in _STATES, "invalid projected time status")
+    if value["status"] == "known":
+        require(isinstance(value["utc_ms"], str) and
+                re.fullmatch(r"(0|[1-9][0-9]{0,19})", value["utc_ms"]) and
+                int(value["utc_ms"]) <= 2**64-1, "invalid projected timestamp")
+    else:
+        require(value["utc_ms"] is None, "unknown time has a value")
+
+
+def _meta(meta, summary):
+    keys(meta, {"header","conversations","recipients"})
+    header = meta["header"]
+    keys(header, _HEADER)
+    require(header == summary and header["schema"] == "v1.0.0" and header["policy"] == "v1.0.0"
+            and header["mode"] in {"share","private-viewer"}, "invalid derivative header")
+    require(all(type(header[k]) is bool for k in ("complete","media_included","owner_hidden","literal_redaction")),
+            "invalid policy flag")
+    require(not (header["literal_redaction"] and header["media_included"]), "incompatible redaction/media")
+    require(isinstance(header["warnings"],list) and isinstance(header["notices"],list) and
+            all(_string(v) for v in header["warnings"] + header["notices"]) and
+            header["complete"] == (not header["warnings"]), "invalid warning status")
+    require(isinstance(meta["conversations"],list) and isinstance(meta["recipients"],list), "invalid scoped metadata")
+    recipients, chats = {}, {}
+    for r in meta["recipients"]:
+        keys(r, {"id","label","kind"})
+        require(_id(r["id"],"recipient") and r["id"] not in recipients and _string(r["label"]) and
+                r["kind"] in {"contact","self","group","callLink","releaseNotes","unknown"}, "invalid recipient")
+        recipients[r["id"]] = r["label"]
+    for c in meta["conversations"]:
+        keys(c, {"id","recipient_id","title","message_count"})
+        require(_id(c["id"],"chat") and c["id"] not in chats and
+                c["recipient_id"] in recipients and _string(c["title"]) and
+                nonnegative(c["message_count"]), "invalid conversation")
+        chats[c["id"]] = c["message_count"]
+    require(nonnegative(header["conversation_count"]) and nonnegative(header["message_count"]) and
+            len(chats) == header["conversation_count"] and sum(chats.values()) == header["message_count"],
+            "invalid view counts")
+    return chats, recipients
+
+
+def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
+    require(isinstance(row,dict) and _MESSAGE <= row.keys() <= _MESSAGE | _OPTIONAL,
+            "unexpected projected message fields")
+    require(_id(row["id"],"message") and row["id"] not in ids and row["conversation_id"] == chat,
+            "duplicate or out-of-scope message")
+    ids.add(row["id"])
+    require(row["author_id"] is None or row["author_id"] in recipients, "unknown projected author")
+    _time(row["sent"])
+    require(row["direction"] in {None,"incoming","outgoing","directionless"} and
+            _string(row["variant"]) and (row["body"] is None or _string(row["body"])), "invalid message")
+    for key in ("received","server_sent"):
+        if key in row:
+            require(header["mode"] == "private-viewer", "private timestamp in share")
+            _time(row[key])
+    require((nested and "interpretation" not in row) or
+            (not nested and row.get("interpretation") in {"complete","incomplete"}), "invalid interpretation")
+    for key in ("body_ranges","reactions","attachments","revisions"):
+        require(isinstance(row[key], list), "invalid message array")
+    for r in row["body_ranges"]:
+        keys(r,{"start","length","style"})
+        require(nonnegative(r["start"]) and nonnegative(r["length"]) and
+                r["style"] in {"BOLD","ITALIC","SPOILER","STRIKETHROUGH","MONOSPACE"}, "invalid body range")
+    for r in row["reactions"]:
+        keys(r,{"emoji","author_id","sent"})
+        require((r["emoji"] is None or _string(r["emoji"])) and
+                (r["author_id"] is None or r["author_id"] in recipients),"invalid reaction")
+        _time(r["sent"])
+    for a in row["attachments"]:
+        keys(a,{"label","state","blob"})
+        require(_string(a["label"]) and a["state"] in {"resolved","unavailable","not-requested"},
+                "invalid attachment")
+        if a["state"] == "resolved":
+            require(header["media_included"], "media not opted in")
+            b=a["blob"]; keys(b,{"sha256","size","signature"})
+            require(digest_string(b["sha256"]) and nonnegative(b["size"]) and
+                    b["signature"] in {"png","jpeg","gif","webp","pdf","ogg","mp3","iso-base-media","unknown"},
+                    "invalid blob metadata")
+            require(blobs.setdefault(b["sha256"],b["size"])==b["size"], "conflicting blob sizes")
+        else:
+            require(a["blob"] is None, "unresolved blob reference")
+    q=row["quote"]
+    if q is not None:
+        require(isinstance(q,dict),"invalid quote")
+        if q.get("state")=="resolved":
+            keys(q,{"state","target_id","author_id","body","sent"})
+            require(_id(q["target_id"],"message") and (q["author_id"] is None or q["author_id"] in recipients)
+                    and (q["body"] is None or _string(q["body"])), "invalid quote reference")
+            refs.add(q["target_id"]); _time(q["sent"])
+        else:
+            keys(q,{"state","target_id","body"})
+            require(q=={"state":"unavailable","target_id":None,"body":None},"unavailable quote exposes content")
+    if "poll" in row:
+        p=row["poll"];keys(p,{"question","options","has_ended","allow_multiple"})
+        require((p["question"] is None or _string(p["question"])) and isinstance(p["options"],list)
+                and all(v is None or _string(v) for v in p["options"]) and
+                all(p[k] is None or type(p[k]) is bool for k in ("has_ended","allow_multiple")), "invalid poll")
+    if "event" in row:
+        e=row["event"]
+        require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state"}
+                and _string(e["type"]), "invalid event")
+        for k in ("started","ended"):
+            if k in e:_time(e[k])
+        for k in ("direction","state"):
+            if k in e:require(_string(e[k]),"invalid event field")
+    if "delivery" in row:
+        require(isinstance(row["delivery"],list), "invalid delivery list")
+        for d in row["delivery"]:
+            keys(d,{"recipient_id","time","state"})
+            require(d["recipient_id"] is None or d["recipient_id"] in recipients,"invalid delivery reference")
+            require(d["state"] in {None,"pending","sent","delivered","read","viewed","skipped","failed"},"invalid delivery state")
+            _time(d["time"])
+    for revision in row["revisions"]:
+        _message(revision,chat,recipients,ids,refs,blobs,header,nested=True)
+
+
+def _read(directory,name):
+    with directory.read_file(name) as stream:
+        return stream.read()
+
+
+def _assignment(directory,name,variable):
+    raw=_read(directory,name); prefix=b"window."+variable.encode("ascii")+b" = "
+    require(raw.startswith(prefix) and raw.endswith(b";\n"),"invalid data script envelope")
+    value=decode_json(raw[len(prefix):-2])
+    require(assignment(variable,value)==raw,"noncanonical data script")
+    return value
+
+
+def _search_rows(stream):
+    require(stream.readline()==b"window.SEB_SEARCH = [\n","invalid search envelope")
+    for line in stream:
+        if line==b"];\n":
+            require(stream.read(1)==b"","trailing search script content")
+            return
+        require(line.endswith(b",\n"),"invalid search row")
+        row=decode_json(line[:-2])
+        require(js_value(row)+b",\n"==line,"noncanonical search row")
+        yield row
+    raise ValueError("unterminated search index")
+
+
+def verify_derivative(path: Path, *, expected_sha256=None) -> Verification:
+    try:
+        with PrivateDirectory.open(path) as root:
+            raw=_read(root,"manifest.json"); digest=sha256(raw).hexdigest()
+            require(expected_sha256 is None or digest==expected_sha256,"trusted derivative hash mismatch")
+            manifest=parse_wire(raw)
+            if not isinstance(manifest,dict) or manifest.get("format")!=DERIVATIVE_FORMAT:
+                raise UnsupportedArchive("unsupported derivative")
+            keys(manifest,{"format","exporters","complete","summary","files"})
+            formats=manifest["exporters"]
+            require(isinstance(formats,list) and formats and formats==sorted(set(formats)) and
+                    set(formats)<=set(EXPORTERS.values()),"invalid exporter versions")
+            html="html-v1" in formats; jsonl="jsonl-v1" in formats
+            require(isinstance(manifest["files"],list),"invalid derivative inventory")
+            inventory={}
+            for entry in manifest["files"]:
+                keys(entry,{"path","length","sha256"})
+                name=entry["path"]
+                require(_string(name) and name not in inventory and nonnegative(entry["length"])
+                        and digest_string(entry["sha256"]),"invalid derivative file entry")
+                require(name in {"view.json","messages.jsonl","data.js","search.js",*ASSETS}
+                        or re.fullmatch(r"chunk-(0|[1-9][0-9]*)\.js",name)
+                        or re.fullmatch(r"media/[0-9a-f]{64}\.bin",name),"unexpected derivative path")
+                inventory[name]=entry
+            require(list(inventory)==sorted(inventory),"unsorted derivative inventory")
+            with ExitStack() as stack:
+                has_media=any(n.startswith("media/") for n in inventory)
+                expected_root={n for n in inventory if "/" not in n}|{"manifest.json"}
+                if has_media:expected_root.add("media")
+                require(set(root.root.listdir())==expected_root,"unexpected derivative directory entry")
+                media=stack.enter_context(root.subdirectory("media")) if has_media else None
+                if media:
+                    require(set(media.root.listdir())=={n.split("/")[1] for n in inventory if n.startswith("media/")},
+                            "unexpected derivative media")
+                for name,entry in inventory.items():
+                    directory,leaf=(media,name.split("/")[1]) if name.startswith("media/") else (root,name)
+                    with directory.read_file(leaf) as stream:
+                        require(stream_digest(stream)==(entry["length"],entry["sha256"]),"derivative payload hash mismatch")
+                expected=set()
+                meta=parse_wire(_read(root,"view.json")) if jsonl else None
+                if jsonl:expected.update(("view.json","messages.jsonl"))
+                chunks=0
+                if html:
+                    data=_assignment(root,"data.js","SEB_VIEW")
+                    keys(data,{"header","conversations","recipients","chunk_count"})
+                    chunks=data.pop("chunk_count")
+                    require(nonnegative(chunks),"invalid chunk count")
+                    if meta is not None:require(meta==data,"cross-format metadata mismatch")
+                    meta=data
+                    expected.update(("data.js","search.js",*ASSETS))
+                    for name in ASSETS:require(_read(root,name)==asset_bytes(name),"viewer asset mismatch")
+                chats,recipients=_meta(meta,manifest["summary"])
+                header=meta["header"]
+                require(type(manifest["complete"]) is bool and manifest["complete"]==header["complete"],"completeness mismatch")
+                ids,refs,blobs=set(),set(),{}
+                totals=Counter()
+                json_rows=iter(read_rows(stack.enter_context(root.read_file("messages.jsonl")))) if jsonl else None
+                def validate(row):
+                    require(isinstance(row,dict) and row.get("conversation_id") in chats,"message outside scope")
+                    chat=row["conversation_id"]
+                    _message(row,chat,recipients,ids,refs,blobs,header)
+                    totals[chat]+=1
+                if html:
+                    require(chunks==(header["message_count"]+CHUNK_SIZE-1)//CHUNK_SIZE,"chunk count mismatch")
+                    search=iter(_search_rows(stack.enter_context(root.read_file("search.js"))))
+                    for number in range(chunks):
+                        name=f"chunk-{number}.js";expected.add(name)
+                        block=_assignment(root,name,"SEB_CHUNK");keys(block,{"number","messages"})
+                        require(block["number"]==number and isinstance(block["messages"],list)
+                                and len(block["messages"])==min(CHUNK_SIZE,header["message_count"]-number*CHUNK_SIZE),
+                                "invalid message chunk")
+                        for slot,row in enumerate(block["messages"]):
+                            validate(row)
+                            require(next(search,None)==search_entry(row,number,slot,recipients),"search index mismatch")
+                            if json_rows is not None:require(next(json_rows,None)==row,"cross-format message mismatch")
+                    require(next(search,None) is None,"extra search rows")
+                elif json_rows is not None:
+                    for row in json_rows:validate(row)
+                if json_rows is not None:require(next(json_rows,None) is None,"extra JSONL records")
+                require(all(totals[chat]==count for chat,count in chats.items()) and refs<=ids,"scope totals or quote closure mismatch")
+                for blob,size in blobs.items():
+                    name=f"media/{blob}.bin";expected.add(name)
+                    require(name in inventory and inventory[name]["sha256"]==blob and inventory[name]["length"]==size,
+                            "missing referenced media")
+                require(expected==set(inventory),"derivative inventory closure mismatch")
+            require(_read(root,"manifest.json")==raw,"manifest changed")
+            return Verification("valid-complete" if header["complete"] else "valid-incomplete","verified-scoped-derivative",digest,manifest)
+    except UnsupportedArchive:
+        return Verification("unsupported","unsupported-derivative")
+    except (OSError,ValueError,RuntimeError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
+        return Verification("invalid","derivative-integrity-or-scope-check-failed")
