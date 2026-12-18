@@ -13,7 +13,7 @@ from .canonical import decode_json
 from .derivative_format import (ASSETS, CHUNK_SIZE, DERIVATIVE_FORMAT, EXPORTERS,
                          asset_bytes, assignment, js_value, search_entry)
 from .version import APP_VERSION
-from .manifest import (UnsupportedArchive, digest_string, keys, nonnegative,
+from .manifest import (InvalidArchive, UnsupportedArchive, digest_string, keys, nonnegative,
                        parse_wire, read_rows, require, wire)
 from .private_workspace import PrivateDirectory
 from .verify_archive import Verification
@@ -289,5 +289,7 @@ def verify_derivative(path: Path, *, expected_sha256=None) -> Verification:
             return Verification("valid-complete" if header["complete"] else "valid-incomplete","verified-scoped-derivative",digest,manifest)
     except UnsupportedArchive:
         return Verification("unsupported","unsupported-derivative")
+    except InvalidArchive as exc:
+        return Verification("invalid", "derivative-integrity-or-scope-check-failed: "+str(exc))
     except (OSError,ValueError,RuntimeError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
         return Verification("invalid","derivative-integrity-or-scope-check-failed")

@@ -142,7 +142,7 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                     stage_path = stage.path
                 fault("derivative-staged")
                 checked = verify_derivative(stage_path, expected_sha256=digest)
-                require(checked.valid, "derivative failed verification")
+                require(checked.valid, "derivative failed verification: "+checked.reason)
                 require(_pointer(root) == pointer, "source generation changed")
                 # Reverify the pinned private artifact after projection and copies.
                 require(verify_projection_input(generation_path,
