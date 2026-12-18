@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signal archive</title>
+<link rel="stylesheet" href="viewer.css">
+<script src="data.js" defer></script>
+<script src="search.js" defer></script>
+<script src="viewer.js" defer></script>
+</head>
+<body>
+<header><h1>Signal archive</h1><p id="notice" role="status"></p></header>
+<div class="layout">
+<aside aria-label="Conversations"><h2>Conversations</h2><label for="conversation">Select conversation</label><select id="conversation"></select><p id="summary"></p></aside>
+<main>
+<section class="filters" aria-label="Message filters">
+<label>Search messages<input id="query" type="search" placeholder="Text, reactions, polls, quotes"></label>
+<label>Sender<select id="sender"></select></label>
+<label>From date<input id="from-date" type="date"></label>
+<label>Through date<input id="to-date" type="date"></label>
+<label>Time zone<input id="zone" value="UTC" autocomplete="off"></label>
+<button id="apply" type="button">Apply filters</button>
+<button id="clear" type="button">Clear filters</button>
+</section>
+<p id="results" role="status" aria-live="polite"></p>
+<nav aria-label="Message pages"><button id="previous" type="button">Previous</button><label>Page <input id="page" type="number" min="1" value="1"></label><button id="go" type="button">Go</button><button id="next" type="button">Next</button></nav>
+<section id="messages" aria-label="Messages" tabindex="-1"></section>
+</main>
+</div>
+</body>
+</html>
