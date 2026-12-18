@@ -89,9 +89,14 @@
     if(m.body!==null)node.append(text("p",m.body,"body"));
     if(m.poll) {
       node.append(text("p",m.poll.question));
-      const list=document.createElement("ul");for(const v of m.poll.options)list.append(text("li",v));node.append(list);
+      const list=document.createElement("ul");
+      m.poll.options.forEach((v,i)=>{
+        const li=text("li",v);
+        for(const vote of m.poll.votes[i])li.append(text("div",sender(vote.recipient_id)+": "+(vote.count===null?"Unknown":vote.count)+" vote(s)"));
+        list.append(li);
+      });node.append(list);
     }
-    if(m.event)node.append(text("p",[m.event.type,m.event.direction,m.event.state].filter(Boolean).join(" · ")));
+    if(m.event)node.append(text("p",[m.event.type,m.event.call_type,m.event.direction,m.event.state,m.event.simple_type,m.event.duration_ms===undefined?null:m.event.duration_ms+" ms"].filter(Boolean).join(" · ")));
     for(const a of m.attachments)download(node,a);
     for(const reaction of m.reactions)node.append(text("span",reaction.emoji+" · "+sender(reaction.author_id),"reaction"));
     if(m.delivery&&m.delivery.length) {

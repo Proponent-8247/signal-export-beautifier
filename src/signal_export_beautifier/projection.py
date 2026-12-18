@@ -222,6 +222,12 @@ class Projection:
                     for status in item.get("send_statuses", []):
                         if status.get("recipient_status") == "resolved":
                             self._add_recipient(status.get("recipient_ref"))
+                    for option in (item.get("poll") or {}).get("options", []):
+                        for vote in option["votes"]:
+                            if vote.get("voter_status") == "resolved":
+                                self._add_recipient(vote.get("voter_ref"))
+                            else:
+                                self._warnings.add("selected-poll-voter-unresolved")
                     if self.policy.include_media:
                         for ref in _attachment_refs(item):
                             value = self._media.get(ref["entity_id"])
@@ -353,6 +359,9 @@ class Projection:
         if poll:
             result["poll"] = {"question": self._redact(poll.get("question")),
                               "options": [self._redact(option.get("option")) for option in poll["options"]],
+                              "votes": [[{"recipient_id": self._recipient(v.get("voter_ref"), v.get("voter_status")),
+                                          "count": v["vote_count"]} for v in option["votes"]]
+                                        for option in poll["options"]],
                               "has_ended": poll.get("has_ended") if type(poll.get("has_ended")) is bool else None,
                               "allow_multiple": poll.get("allow_multiple") if type(poll.get("allow_multiple")) is bool else None}
         event = item.get("event")
@@ -369,6 +378,15 @@ class Projection:
                 value = event.get(key)
                 if isinstance(value, str) and value in values:
                     view[key] = value
+            if event.get("call_type") in {"AUDIO_CALL", "VIDEO_CALL"}:
+                view["call_type"] = event["call_type"]
+            # These values describe the selected event, not raw service identities.
+            simple = event.get("simple_type")
+            if isinstance(simple, str):
+                view["simple_type"] = simple
+            details = event.get("details", {})
+            if event_type == "expirationTimerChange" and "expiresInMs" in details:
+                view["duration_ms"] = details["expiresInMs"]
             result["event"] = view
         if item.get("send_statuses"):
             result["delivery"] = [{"recipient_id": self._recipient(v.get("recipient_ref"), v.get("recipient_status")),

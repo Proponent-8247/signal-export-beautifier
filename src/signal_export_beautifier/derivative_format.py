@@ -43,6 +43,8 @@ def search_entry(message, chunk, slot, labels):
         if "poll" in item:
             values.append(item["poll"]["question"] or "")
             values.extend(v or "" for v in item["poll"]["options"])
+            for group in item["poll"]["votes"]:
+                values.extend(labels.get(v["recipient_id"], "") for v in group)
         if "event" in item:
             values.extend(v for v in item["event"].values() if isinstance(v, str))
         for attachment in item["attachments"]:

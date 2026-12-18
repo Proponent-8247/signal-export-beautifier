@@ -29,6 +29,7 @@ class RelationshipIndex:
     def __init__(self, namespace: str):
         self.namespace = namespace
         self._entities: Counter[str] = Counter()
+        self._recipient_kinds: dict[str, str | None] = {}
         self._conversation_by_recipient: dict[str, tuple[str, int]] = {}
         self._targets: dict[tuple[str, str, str], tuple[str, int]] = {}
         self._record_ids: set[str] = set()
@@ -56,6 +57,8 @@ class RelationshipIndex:
         entity = payload.get("entity_id")
         if entity:
             self._entities[entity] += 1
+        if record.kind == "recipient":
+            self._recipient_kinds[entity] = payload.get("variant")
         if record.kind == "chat":
             self._add(self._conversation_by_recipient, payload["recipient_id"], entity)
         if record.kind == "chatItem":
@@ -149,6 +152,13 @@ class RelationshipIndex:
                     self._required(reaction, "author_ref", "author_status", diagnostics)
                 for status in item.get("send_statuses", []):
                     self._required(status, "recipient_ref", "recipient_status", diagnostics)
+                for option in (item.get("poll") or {}).get("options", []):
+                    for vote in option["votes"]:
+                        self._required(vote, "voter_ref", "voter_status", diagnostics)
+                        if (vote["voter_status"] == "resolved" and
+                                self._recipient_kinds.get(vote["voter_ref"]) not in {"self", "contact"}):
+                            vote["voter_status"] = "invalid-kind"
+                            diagnostics.add("poll-voter-invalid-kind")
                 if item["quote"] is not None:
                     self._resolve_quote(item["quote"], item, diagnostics)
                 event = item.get("event")

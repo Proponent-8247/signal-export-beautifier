@@ -504,6 +504,17 @@ UPDATES = {"simpleUpdate", "groupChange", "expirationTimerChange", "profileChang
            "learnedProfileChange", "pollTerminate", "pinMessage"}
 
 
+def _enum_value(value, names, diagnostics):
+    if value is None:
+        return None
+    if isinstance(value, str) and value in names:
+        return value
+    if type(value) is int and 0 <= value < len(names):
+        return names[value]
+    diagnostics.add("unsupported-enum-value")
+    return None
+
+
 def _message(obj: dict[str, Any], entity_id: str, namespace: str,
              diagnostics: set[str]) -> dict[str, Any]:
     _fields(obj, {"chatId", "authorId", "dateSent", "expireStartDate", "expiresInMs",
@@ -560,16 +571,30 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
         options = _array(item, "options")
         if question is None or len(options) < 2:
             diagnostics.add("invalid-or-incomplete-poll")
-        for option in options:
+        typed_options = []
+        for oi, option in enumerate(options):
             option = _object(option)
             _fields(option, {"option", "votes"}, diagnostics)
-            _optional_string(option, "option")
-            for vote in _array(option, "votes"):
-                _object(vote)
-            if option.get("votes"):
-                diagnostics.add("uninterpreted-poll-votes")
+            label = _optional_string(option, "option")
+            if label is None:
+                diagnostics.add("missing-poll-option")
+            votes = []
+            voters = set()
+            for vi, vote in enumerate(_array(option, "votes")):
+                vote = _object(vote)
+                _fields(vote, {"voterId", "voteCount"}, diagnostics)
+                voter = _identifier(vote, "voterId")
+                count = _typed_fields(vote, {"voteCount": "uint32"}, diagnostics).get("voteCount")
+                if count is None:
+                    diagnostics.add("missing-poll-vote-count")
+                if voter in voters:
+                    diagnostics.add("duplicate-poll-voter")
+                voters.add(voter)
+                votes.append({"entity_id": f"{entity_id}:option:{oi}:vote:{vi}",
+                              "voter_ref": f"{namespace}:recipient:{voter}", "vote_count": count})
+            typed_options.append({"option": label, "votes": votes})
         _typed_fields(item, {"allowMultiple": "bool", "hasEnded": "bool"}, diagnostics)
-        payload["poll"] = {"question": question, "options": options,
+        payload["poll"] = {"question": question, "options": typed_options,
                            "allow_multiple": item.get("allowMultiple"),
                            "has_ended": item.get("hasEnded")}
         payload["reactions"] = _reactions(item, entity_id, namespace, diagnostics)
@@ -595,6 +620,20 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
             _typed_fields(call, {"callId": "uint64", "type": "enum", "direction": "enum",
                                  "state": "enum", "ringerRecipientId": "uint64",
                                  "startedCallRecipientId": "uint64", "read": "bool"}, diagnostics)
+            individual = event == "individualCall"
+            if individual:
+                _fields(call, {"callId", "type", "direction", "state", "startedCallTimestamp", "read"}, diagnostics)
+                payload["event"]["call_type"] = _enum_value(call.get("type"),
+                    ("UNKNOWN_TYPE", "AUDIO_CALL", "VIDEO_CALL"), diagnostics)
+                payload["event"]["direction"] = _enum_value(call.get("direction"),
+                    ("UNKNOWN_DIRECTION", "INCOMING", "OUTGOING"), diagnostics)
+                names = ("UNKNOWN_STATE", "ACCEPTED", "NOT_ACCEPTED", "MISSED", "MISSED_NOTIFICATION_PROFILE")
+            else:
+                _fields(call, {"callId", "state", "ringerRecipientId", "startedCallRecipientId",
+                               "startedCallTimestamp", "endedCallTimestamp", "read"}, diagnostics)
+                names = ("UNKNOWN_STATE", "GENERIC", "JOINED", "RINGING", "ACCEPTED", "DECLINED",
+                         "MISSED", "MISSED_NOTIFICATION_PROFILE", "OUTGOING_RING")
+            payload["event"]["state"] = _enum_value(call.get("state"), names, diagnostics)
         elif event == "groupChange":
             group = update[event]
             _fields(group, {"updates"}, diagnostics)
@@ -615,6 +654,24 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
             data = update[event]
             _fields(data, {"type"}, diagnostics)
             payload["event"]["details"] = _typed_fields(data, {"type": "enum"}, diagnostics)
+            payload["event"]["simple_type"] = _enum_value(data.get("type"),
+                ("UNKNOWN", "JOINED_SIGNAL", "IDENTITY_UPDATE", "IDENTITY_VERIFIED", "IDENTITY_DEFAULT",
+                 "CHANGE_NUMBER", "RELEASE_CHANNEL_DONATION_REQUEST", "END_SESSION", "CHAT_SESSION_REFRESH",
+                 "BAD_DECRYPT", "PAYMENTS_ACTIVATED", "PAYMENT_ACTIVATION_REQUEST", "UNSUPPORTED_PROTOCOL_MESSAGE",
+                 "REPORTED_SPAM", "BLOCKED", "UNBLOCKED", "MESSAGE_REQUEST_ACCEPTED"), diagnostics)
+        elif event in {"expirationTimerChange", "profileChange", "threadMerge",
+                       "sessionSwitchover", "learnedProfileChange"}:
+            schemas = {"expirationTimerChange": {"expiresInMs": "uint64"},
+                       "profileChange": {"previousName": "string", "newName": "string"},
+                       "threadMerge": {"previousE164": "uint64"},
+                       "sessionSwitchover": {"e164": "uint64"},
+                       "learnedProfileChange": {"e164": "uint64", "username": "string", "sharedName": "string"}}
+            data = update[event]
+            schema = schemas[event]
+            _fields(data, set(schema), diagnostics)
+            if event == "learnedProfileChange" and len(set(schema).intersection(data)) > 1:
+                raise InvalidRecord("conflicting-learned-profile")
+            payload["event"]["details"] = _typed_fields(data, schema, diagnostics)
         else:
             diagnostics.add("uninterpreted-update")
     elif variant == "viewOnceMessage":

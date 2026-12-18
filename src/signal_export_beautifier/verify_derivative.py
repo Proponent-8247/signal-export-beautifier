@@ -130,18 +130,28 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
             keys(q,{"state","target_id","body"})
             require(q=={"state":"unavailable","target_id":None,"body":None},"unavailable quote exposes content")
     if "poll" in row:
-        p=row["poll"];keys(p,{"question","options","has_ended","allow_multiple"})
+        p=row["poll"];keys(p,{"question","options","votes","has_ended","allow_multiple"})
         require((p["question"] is None or _string(p["question"])) and isinstance(p["options"],list)
                 and all(v is None or _string(v) for v in p["options"]) and
                 all(p[k] is None or type(p[k]) is bool for k in ("has_ended","allow_multiple")), "invalid poll")
+        require(isinstance(p["votes"],list) and len(p["votes"])==len(p["options"]), "invalid poll vote groups")
+        for group in p["votes"]:
+            require(isinstance(group,list),"invalid poll votes")
+            for vote in group:
+                keys(vote,{"recipient_id","count"})
+                require(vote["recipient_id"] is None or vote["recipient_id"] in recipients,"unknown poll voter")
+                require(vote["count"] is None or (nonnegative(vote["count"]) and vote["count"]<=2**32-1),"invalid vote count")
     if "event" in row:
         e=row["event"]
-        require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state"}
+        require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state","call_type","simple_type","duration_ms"}
                 and _string(e["type"]), "invalid event")
         for k in ("started","ended"):
             if k in e:_time(e[k])
-        for k in ("direction","state"):
+        for k in ("direction","state","call_type","simple_type"):
             if k in e:require(_string(e[k]),"invalid event field")
+        if "duration_ms" in e:
+            require(_string(e["duration_ms"]) and re.fullmatch(r"(0|[1-9][0-9]{0,19})",e["duration_ms"])
+                    and int(e["duration_ms"])<=2**64-1,"invalid event duration")
     if "delivery" in row:
         require(isinstance(row["delivery"],list), "invalid delivery list")
         for d in row["delivery"]:
