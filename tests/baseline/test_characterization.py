@@ -137,7 +137,7 @@ class Baseline(unittest.TestCase):
         indexes = self.app.build_media_indexes(source)
         media, reason = self.app.resolve_media_candidate({"path": "../outside.bin"}, source, indexes)
         self.assertEqual(reason, "direct-path")
-        self.assertEqual(media.path.resolve(), sentinel)
+        self.assertTrue(media.path.samefile(sentinel))
         # Symlink subcase is platform-dependent; traversal is tested separately.
     def test_seb_001_symlink_index(self):
         source = write_export(self.root / "symlink")
