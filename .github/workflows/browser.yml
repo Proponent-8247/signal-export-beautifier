@@ -3,12 +3,16 @@ on:
   push:
     branches: [verify/dev6-browser-coverage]
     paths:
+      - 'src/**'
       - 'tests/supplemental/**'
+      - 'requirements-browser.lock'
+      - 'tests/support/private-temp.ps1'
+      - 'docs/architecture/package-provenance.md'
       - '.github/workflows/browser.yml'
 permissions:
   contents: read
 jobs:
-  characterization:
+  browser:
     strategy:
       fail-fast: false
       matrix:
@@ -17,52 +21,35 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
+      PYTHONPATH: candidate/src
       SEB_BROWSER: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Pin exact predecessor and repaired checkouts
+      - name: Assert exact candidate checkout
         shell: bash
         run: |
-          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git worktree add --detach candidate ac99f768c5b7a10d72706212df433c3109b83124
+          test "$(git -C candidate rev-parse HEAD)" = "ac99f768c5b7a10d72706212df433c3109b83124"
           git worktree add --detach before-scope e4ff26979374d36e1a6be70c05c3ed4ce0f7e7a2
-          git worktree add --detach before-dom 1c2d6f77130f37c111efce4c632f94d0cb805aa7
-          git worktree add --detach after ac99f768c5b7a10d72706212df433c3109b83124
           test "$(git -C before-scope rev-parse HEAD)" = "e4ff26979374d36e1a6be70c05c3ed4ce0f7e7a2"
+          git worktree add --detach before-dom 1c2d6f77130f37c111efce4c632f94d0cb805aa7
           test "$(git -C before-dom rev-parse HEAD)" = "1c2d6f77130f37c111efce4c632f94d0cb805aa7"
-          test "$(git -C after rev-parse HEAD)" = "ac99f768c5b7a10d72706212df433c3109b83124"
       - name: Prepare protected synthetic-data workspace
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./after/tests/support/private-temp.ps1
+        run: ./candidate/tests/support/private-temp.ps1
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.12'
-      - name: Characterize predecessor revision scope
-        env:
-          PYTHONPATH: before-scope/src
-          SEB_EXPECT_REPAIRED: '0'
-        run: python -m unittest discover -s tests/supplemental -p test_revision_scope_characterization.py -v
-      - name: Verify repaired revision scope
-        env:
-          PYTHONPATH: after/src
-          SEB_EXPECT_REPAIRED: '1'
-        run: python -m unittest discover -s tests/supplemental -p test_revision_scope_characterization.py -v
-      - run: python -m pip install --require-hashes --only-binary=:all: -r after/requirements-browser.lock
+      - run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r candidate/requirements-browser.lock
       - run: python -m pip check
       - if: runner.os == 'Linux'
         run: python -m playwright install --with-deps ${{ matrix.browser }}
       - if: runner.os == 'Windows'
         run: python -m playwright install ${{ matrix.browser }}
-      - name: Characterize predecessor revision DOM
-        env:
-          PYTHONPATH: before-dom/src
-          SEB_EXPECT_REPAIRED: '0'
-        run: python -m unittest discover -s tests/supplemental -p test_revision_dom_characterization.py -v
-      - name: Verify repaired revision DOM
-        env:
-          PYTHONPATH: after/src
-          SEB_EXPECT_REPAIRED: '1'
-        run: python -m unittest discover -s tests/supplemental -p test_revision_dom_characterization.py -v
+      - run: python tests/supplemental/run_revision_characterization.py
