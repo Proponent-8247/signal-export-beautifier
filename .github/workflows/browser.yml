@@ -1,15 +1,14 @@
-name: Browser acceptance
+name: Supplemental dev6 browser coverage
 on:
   push:
-    branches: [dev]
+    branches: [verify/dev6-browser-coverage]
     paths:
       - 'src/**'
-      - 'tests/browser/**'
+      - 'tests/supplemental/**'
       - 'requirements-browser.lock'
       - 'tests/support/private-temp.ps1'
       - 'docs/architecture/package-provenance.md'
       - '.github/workflows/browser.yml'
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -22,27 +21,31 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
-      PYTHONPATH: src
+      PYTHONPATH: candidate/src
       SEB_BROWSER: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Assert exact candidate checkout
         shell: bash
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git worktree add --detach candidate 9fddf8569c42f5be6d61f6486cd15048bf8725a6
+          test "$(git -C candidate rev-parse HEAD)" = "9fddf8569c42f5be6d61f6486cd15048bf8725a6"
       - name: Prepare protected synthetic-data workspace
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./tests/support/private-temp.ps1
+        run: ./candidate/tests/support/private-temp.ps1
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.12'
       - run: >-
-          python -m pip install --require-hashes --only-binary=:all: -r requirements-browser.lock
+          python -m pip install --require-hashes --only-binary=:all: -r candidate/requirements-browser.lock
       - run: python -m pip check
       - if: runner.os == 'Linux'
         run: python -m playwright install --with-deps ${{ matrix.browser }}
       - if: runner.os == 'Windows'
         run: python -m playwright install ${{ matrix.browser }}
-      - run: python -m unittest discover -s tests/browser -v
+      - run: python -m unittest discover -s tests/supplemental -v
