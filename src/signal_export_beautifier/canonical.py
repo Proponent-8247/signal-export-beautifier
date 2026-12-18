@@ -612,6 +612,11 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
         revision = _message(_object(value), f"{entity_id}:revision:{index}", namespace, diagnostics)
         revision["original_message_ref"] = entity_id
         revision["revision_index"] = index
+        # A revision cannot import another conversation or author into its parent.
+        same_context = revision["chat_id"] == chat and revision["author_id"] == author
+        revision["revision_context_status"] = "consistent" if same_context else "conflict"
+        if not same_context:
+            diagnostics.add("revision-context-conflict")
         payload["revisions"].append(revision)
     return payload
 

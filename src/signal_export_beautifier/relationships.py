@@ -9,10 +9,14 @@ from typing import Any, Iterable
 from .canonical import CanonicalRecord, SCHEMA_VERSION
 
 
-def _messages(payload: dict[str, Any]):
+def _messages(payload: dict[str, Any], *, context_only=False):
     yield payload
     for revision in payload.get("revisions", []):
-        yield from _messages(revision)
+        if context_only and (revision.get("revision_context_status") != "consistent" or
+                             revision.get("chat_id") != payload.get("chat_id") or
+                             revision.get("author_id") != payload.get("author_id")):
+            continue
+        yield from _messages(revision, context_only=context_only)
 
 
 class RelationshipIndex:
@@ -55,7 +59,7 @@ class RelationshipIndex:
         if record.kind == "chat":
             self._add(self._conversation_by_recipient, payload["recipient_id"], entity)
         if record.kind == "chatItem":
-            for item in _messages(payload):
+            for item in _messages(payload, context_only=True):
                 if item is not payload:
                     self._entities[item["entity_id"]] += 1
                 sent = item["sent"]

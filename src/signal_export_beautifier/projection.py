@@ -46,9 +46,17 @@ class ProjectionPolicy:
             raise ValueError("literal redaction cannot sanitize media")
 
 
+def _eligible_revisions(payload: dict[str, Any]):
+    for revision in payload.get("revisions", []):
+        if (revision.get("revision_context_status") == "consistent" and
+                revision.get("conversation_ref") == payload.get("conversation_ref") and
+                revision.get("author_ref") == payload.get("author_ref")):
+            yield revision
+
+
 def _walk_messages(payload: dict[str, Any]):
     yield payload
-    for revision in payload.get("revisions", []):
+    for revision in _eligible_revisions(payload):
         yield from _walk_messages(revision)
 
 
@@ -189,6 +197,8 @@ class Projection:
                 if record.disposition != "interpreted":
                     self._warnings.add("selected-records-incomplete")
                 for item in _walk_messages(payload):
+                    if len(list(_eligible_revisions(item))) != len(item.get("revisions", [])):
+                        self._warnings.add("revision-context-conflict")
                     entity = item["entity_id"]
                     if entity in self._message_ids:
                         raise ValueError("duplicate selected message identity")
@@ -359,7 +369,7 @@ class Projection:
                                    "state": v.get("state") if v.get("state") in {
                                        "pending", "sent", "delivered", "read", "viewed", "skipped", "failed"} else None}
                                   for v in item["send_statuses"]]
-        result["revisions"] = [self._message(v, local_chat) for v in item.get("revisions", [])]
+        result["revisions"] = [self._message(v, local_chat) for v in _eligible_revisions(item)]
         return result
 
     def messages(self) -> Iterator[dict[str, Any]]:
