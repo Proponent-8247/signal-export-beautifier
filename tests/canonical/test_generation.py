@@ -1,4 +1,7 @@
 import base64
+import errno
+from contextlib import contextmanager
+from unittest.mock import patch
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -9,6 +12,7 @@ from signal_export_beautifier.generation import (build_archive, inspect_recovery
     promote_generation, verify_current, IncompleteArchive)
 from signal_export_beautifier.manifest import parse_manifest, parse_pointer, wire
 from signal_export_beautifier.verify_archive import verify_generation
+from signal_export_beautifier.private_workspace import PrivateDirectory
 
 
 def row(value):
@@ -124,3 +128,57 @@ class GenerationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             build_archive(self.source, self.destination, fault=fault)
         self.assertFalse((self.destination / "CURRENT").exists())
+
+
+    def test_write_fsync_and_rename_faults_preserve_previous(self):
+        fixture(self.source)
+        first, original = build_archive(self.source, self.destination)
+        pointer = (self.destination / "CURRENT").read_bytes()
+        original_file = PrivateDirectory.create_file
+        original_rename = PrivateDirectory.rename_file
+        original_sync = PrivateDirectory.sync
+
+        for target, number in (("canonical.jsonl", errno.ENOSPC),
+                               ("manifest.json", errno.EACCES),
+                               ("pending", errno.ENOSPC)):
+            @contextmanager
+            def create_fault(directory, name, **kwargs):
+                if name == target or target == "pending" and name.startswith("pending-"):
+                    with original_file(directory, name, **kwargs) as stream:
+                        stream.write(b"partial")
+                        raise OSError(number, "synthetic write failure")
+                else:
+                    with original_file(directory, name, **kwargs) as stream:
+                        yield stream
+                    return
+                yield
+            with self.subTest(target=target), patch.object(PrivateDirectory,"create_file",create_fault):
+                with self.assertRaises(OSError):
+                    build_archive(self.source,self.destination)
+            self.assertEqual((self.destination/"CURRENT").read_bytes(),pointer)
+            self.assertEqual(verify_current(self.destination).manifest_sha256,original.manifest_sha256)
+
+        def rename_fault(directory,old,new,**kwargs):
+            if new=="CURRENT":
+                raise OSError(errno.EACCES,"synthetic rename failure")
+            return original_rename(directory,old,new,**kwargs)
+
+        with patch.object(PrivateDirectory,"rename_file",rename_fault):
+            with self.assertRaises(OSError):
+                build_archive(self.source,self.destination)
+        self.assertEqual((self.destination/"CURRENT").read_bytes(),pointer)
+
+        def sync_fault(directory):
+            if directory.path.parent.name=="generations":
+                raise OSError(errno.EIO,"synthetic generation flush failure")
+            return original_sync(directory)
+        with patch.object(PrivateDirectory,"sync",sync_fault):
+            with self.assertRaises(OSError):
+                build_archive(self.source,self.destination)
+        self.assertEqual((self.destination/"CURRENT").read_bytes(),pointer)
+
+        before=inspect_recovery(self.destination)
+        self.assertEqual(before,inspect_recovery(self.destination))
+        self.assertEqual(verify_current(self.destination).manifest_sha256,original.manifest_sha256)
+        self.assertTrue((self.destination/"generations"/first).is_dir())
+        self.assertEqual(build_archive(self.source,self.destination)[1].status,"valid-complete")
