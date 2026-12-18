@@ -1,0 +1,241 @@
+"""Exclusive private workspaces; no path-based write fallback."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import ctypes
+import os
+from pathlib import Path
+import stat
+import sys
+
+from .pathrules import UnsafePathError, portable_component
+from .securefs import SecureRoot
+
+
+def _private_stat(info, directory):
+    if (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077
+            or not (stat.S_ISDIR(info.st_mode) if directory else
+                    stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+        raise UnsafePathError("private ownership, type or permissions not assured")
+
+
+def _native(root):
+    from ._private_windows import PrivateWindows
+    return PrivateWindows(root._backend.api)
+
+
+def _root_handle(root):
+    if sys.platform == "win32":
+        return root._backend._handles[-1]
+    return root._backend.root.fd
+
+
+class PrivateDirectory:
+    """A verified owner-only directory. Creation is exclusive; no adoption."""
+
+    def __init__(self, root: SecureRoot):
+        self.root = root
+        try:
+            self.verify()
+        except BaseException:
+            root.close()
+            raise
+
+    @property
+    def path(self):
+        return self.root.path
+
+    @classmethod
+    def create(cls, parent: SecureRoot, name: str):
+        portable_component(name)
+        parent.verify_root()
+        parent_handle = _root_handle(parent)
+        if sys.platform == "win32":
+            identity = _native(parent).create_directory(parent_handle, name)
+        else:
+            info = os.fstat(parent_handle)
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
+                raise UnsafePathError("destination parent writable by other principals")
+            os.mkdir(name, 0o700, dir_fd=parent_handle)
+            with parent._open((name,), True) as handle:
+                _private_stat(os.fstat(handle.fd), True)
+                identity = handle.identity
+        root = SecureRoot(parent.path / name)
+        if root.identity != identity:
+            root.close()
+            raise UnsafePathError("new directory changed during acquisition")
+        result = cls(root)
+        try:
+            result.sync()
+            if sys.platform != "win32":
+                fd = parent._backend.root._read_fd()
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            return result
+        except BaseException:
+            result.close()
+            raise
+
+    @classmethod
+    def open(cls, path: Path):
+        return cls(SecureRoot(path))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        self.root.close()
+
+    def verify(self):
+        self.root.verify_root()
+        if sys.platform == "win32":
+            _native(self.root).verify(_root_handle(self.root), True)
+        else:
+            _private_stat(os.fstat(_root_handle(self.root)), True)
+
+    def subdirectory(self, name: str, *, create=False):
+        self.verify()
+        portable_component(name)
+        if create:
+            return self.create(self.root, name)
+        result = self.open(self.path / name)
+        try:
+            with self.root._open((name,), True) as handle:
+                if result.root.identity != handle.identity:
+                    raise UnsafePathError("private child directory changed")
+            return result
+        except BaseException:
+            result.close()
+            raise
+
+    def _verify_stream(self, stream):
+        if sys.platform == "win32":
+            return _native(self.root).verify_stream(stream)
+        info = os.fstat(stream.fileno())
+        _private_stat(info, False)
+        return info.st_dev, info.st_ino
+
+    @contextmanager
+    def create_file(self, name: str, *, shared=False):
+        self.verify()
+        portable_component(name)
+        handle = _root_handle(self.root)
+        if sys.platform == "win32":
+            stream = _native(self.root).file(handle, name, create=True, shared=shared)
+        else:
+            fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW |
+                         os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=handle)
+            stream = os.fdopen(fd, "r+b")
+        with stream:
+            identity = self._verify_stream(stream)
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+            if self._verify_stream(stream) != identity:
+                raise UnsafePathError("private file identity changed")
+            self.verify()
+        with self.root._open((name,), False) as current:
+            if current.identity != identity:
+                raise UnsafePathError("created file path identity changed")
+        self.sync()
+
+    @contextmanager
+    def read_file(self, name: str):
+        self.verify()
+        portable_component(name)
+        with self.root.open_file(name) as stream:
+            self._verify_stream(stream)
+            yield stream
+            self._verify_stream(stream)
+
+    @contextmanager
+    def lock_file(self, name: str):
+        """An existing one-byte lock, OS-released on process exit."""
+        self.verify()
+        portable_component(name)
+        if sys.platform == "win32":
+            stream = _native(self.root).file(_root_handle(self.root), name,
+                                             create=False, shared=True)
+        else:
+            with self.root._open((name,), False) as handle:
+                fd = os.open(f"/proc/self/fd/{handle.fd}", os.O_RDWR | os.O_CLOEXEC | os.O_NONBLOCK)
+                info = os.fstat(fd)
+                if (info.st_dev, info.st_ino) != handle.identity:
+                    os.close(fd)
+                    raise UnsafePathError("lock identity changed")
+                stream = os.fdopen(fd, "r+b")
+        with stream:
+            self._verify_stream(stream)
+            if os.fstat(stream.fileno()).st_size != 1:
+                raise UnsafePathError("invalid lock file")
+            stream.seek(0)
+            if sys.platform == "win32":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                yield
+            finally:
+                if sys.platform == "win32":
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+    def write_bytes(self, name: str, data: bytes):
+        with self.create_file(name) as stream:
+            if stream.write(data) != len(data):
+                raise OSError("short private write")
+
+    def rename_file(self, old: str, new: str, *, replace=False):
+        self.verify()
+        portable_component(old)
+        portable_component(new)
+        if old.casefold() == new.casefold():
+            raise ValueError("distinct names required")
+        with self.read_file(old):
+            pass
+        if replace:
+            try:
+                with self.read_file(new):
+                    pass
+            except FileNotFoundError:
+                pass
+        handle = _root_handle(self.root)
+        if sys.platform == "win32":
+            _native(self.root).rename(handle, old, new, replace=replace)
+        elif replace:
+            os.replace(old, new, src_dir_fd=handle, dst_dir_fd=handle)
+        else:
+            _rename_noreplace(handle, old, new)
+        self.sync()
+        self.verify()
+
+    def sync(self):
+        self.verify()
+        if sys.platform != "win32":
+            fd = self.root._backend.root._read_fd()
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+
+def _rename_noreplace(parent_fd, old, new):
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        rename = libc.renameat2
+    except AttributeError:
+        raise OSError("atomic no-replace rename unavailable") from None
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(parent_fd, os.fsencode(old), parent_fd, os.fsencode(new), 1):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))

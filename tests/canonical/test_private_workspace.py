@@ -1,0 +1,67 @@
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+from signal_export_beautifier.securefs import SecureRoot, UnsafePathError
+from signal_export_beautifier.private_workspace import PrivateDirectory
+
+
+class PrivateWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name).resolve()
+
+    def test_private_exclusive_files_and_nested_directory(self):
+        with SecureRoot(self.base) as parent, PrivateDirectory.create(parent, "private") as directory:
+            directory.write_bytes("record", b"private synthetic bytes")
+            with directory.read_file("record") as stream:
+                self.assertEqual(stream.read(), b"private synthetic bytes")
+            with self.assertRaises(OSError):
+                directory.write_bytes("record", b"must not overwrite")
+            with directory.subdirectory("objects", create=True) as objects:
+                objects.write_bytes("digest", b"blob")
+                with objects.read_file("digest") as stream:
+                    self.assertEqual(stream.read(), b"blob")
+            if os.name != "nt":
+                self.assertEqual(directory.path.stat().st_mode & 0o777, 0o700)
+                self.assertEqual((directory.path / "record").stat().st_mode & 0o777, 0o600)
+
+    def test_existing_unprotected_directory_rejected(self):
+        path = self.base / "unprotected"
+        path.mkdir(mode=0o755)
+        if os.name != "nt":
+            path.chmod(0o755)
+        with self.assertRaises(OSError):
+            with PrivateDirectory.open(path):
+                self.fail("unprotected directory accepted")
+
+    def test_atomic_pointer_and_no_overwrite(self):
+        with SecureRoot(self.base) as parent, PrivateDirectory.create(parent, "private") as directory:
+            directory.write_bytes("old", b"old pointer")
+            directory.write_bytes("candidate", b"new pointer")
+            with self.assertRaises(OSError):
+                directory.rename_file("candidate", "old")
+            with directory.read_file("old") as stream:
+                self.assertEqual(stream.read(), b"old pointer")
+            directory.rename_file("candidate", "old", replace=True)
+            with directory.read_file("old") as stream:
+                self.assertEqual(stream.read(), b"new pointer")
+
+    def test_lock_contention_and_reuse(self):
+        with SecureRoot(self.base) as parent, PrivateDirectory.create(parent, "private") as directory:
+            directory.write_bytes("LOCK", b"0")
+            with directory.lock_file("LOCK"):
+                with self.assertRaises(OSError):
+                    with directory.lock_file("LOCK"):
+                        self.fail("second lock acquired")
+            with directory.lock_file("LOCK"):
+                pass
+
+    def test_unsafe_leaf_rejected(self):
+        with SecureRoot(self.base) as parent, PrivateDirectory.create(parent, "private") as directory:
+            for name in ("../outside", "a/b", "NUL", "x:alternate"):
+                with self.assertRaises(UnsafePathError):
+                    directory.write_bytes(name, b"canary")
+            self.assertFalse((self.base / "outside").exists())
