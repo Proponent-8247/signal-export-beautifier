@@ -49,3 +49,33 @@ class EventAndPollTests(unittest.TestCase):
         _,records=scan(b"".join(LINES[:3])+update("expirationTimerChange",{"expiresInMs":"0"}))
         self.assertEqual(records[-1].payload["event"]["details"],{"expiresInMs":"0"})
         self.assertEqual(records[-1].disposition,"interpreted")
+
+
+    def test_group_event_roles_exact_and_private(self):
+        data=b"".join(LINES[:3])
+        data+=frame({"recipient":{"id":"4","contact":{"aci":"actor-secret-1","profileGivenName":"Actor"}}})
+        data+=frame({"recipient":{"id":"5","contact":{"aci":"member-secret-2","profileGivenName":"Member"}}})
+        data+=frame({"chatItem":{"chatId":"2","authorId":"1","dateSent":"123",
+                     "directionless":{},"updateMessage":{"groupChange":{"updates":[
+                       {"groupMemberRemovedUpdate":{"removerAci":"actor-secret-1","removedAci":"member-secret-2","deleteData":False}}
+                     ]}}}})
+        reader,records=scan(data)
+        index=RelationshipIndex.build(reader.namespace,records)
+        resolved=[index.resolve(r) for r in records]
+        event=resolved[-1].payload["event"]["updates"][0]
+        self.assertEqual(resolved[-1].disposition,"interpreted")
+        self.assertEqual(event["details"],{"deleteData":False})
+        self.assertEqual([a["role"] for a in event["actors"]],["removerAci","removedAci"])
+        self.assertEqual([a["recipient_status"] for a in event["actors"]],["resolved","resolved"])
+        projection=Projection(lambda:iter(resolved),ProjectionPolicy(
+            conversation_ids=(resolved[3].payload["entity_id"],)),source_complete=True)
+        message=list(projection.messages())[0]
+        self.assertNotIn("actor-secret-1",str(message))
+        self.assertEqual(message["event"]["updates"][0]["actors"],[
+            {"role":"removerAci","recipient_id":"recipient-2"},
+            {"role":"removedAci","recipient_id":"recipient-3"}])
+        # A duplicate service identity must not choose the first participant.
+        reader,records=scan(data+frame({"recipient":{"id":"6","contact":{"aci":"actor-secret-1"}}}))
+        result=RelationshipIndex.build(reader.namespace,records).resolve(records[-2])
+        self.assertEqual(result.disposition,"unsupported")
+        self.assertEqual(result.payload["event"]["updates"][0]["actors"][0]["recipient_status"],"ambiguous")

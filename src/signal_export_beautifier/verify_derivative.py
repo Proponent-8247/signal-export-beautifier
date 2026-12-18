@@ -143,7 +143,7 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
                 require(vote["count"] is None or (nonnegative(vote["count"]) and vote["count"]<=2**32-1),"invalid vote count")
     if "event" in row:
         e=row["event"]
-        require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state","call_type","simple_type","duration_ms"}
+        require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state","call_type","simple_type","duration_ms","updates"}
                 and _string(e["type"]), "invalid event")
         for k in ("started","ended"):
             if k in e:_time(e[k])
@@ -152,6 +152,15 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
         if "duration_ms" in e:
             require(_string(e["duration_ms"]) and re.fullmatch(r"(0|[1-9][0-9]{0,19})",e["duration_ms"])
                     and int(e["duration_ms"])<=2**64-1,"invalid event duration")
+        if "updates" in e:
+            require(e["type"]=="groupChange" and isinstance(e["updates"],list),"invalid group updates")
+            for update in e["updates"]:
+                keys(update,{"type","actors"})
+                require(_string(update["type"]) and isinstance(update["actors"],list),"invalid group update")
+                for actor in update["actors"]:
+                    keys(actor,{"role","recipient_id"})
+                    require(_string(actor["role"]) and (actor["recipient_id"] is None or
+                            actor["recipient_id"] in recipients),"invalid group actor")
     if "delivery" in row:
         require(isinstance(row["delivery"],list), "invalid delivery list")
         for d in row["delivery"]:

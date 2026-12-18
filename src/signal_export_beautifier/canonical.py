@@ -504,6 +504,68 @@ UPDATES = {"simpleUpdate", "groupChange", "expirationTimerChange", "profileChang
            "learnedProfileChange", "pollTerminate", "pinMessage"}
 
 
+# Explicit Desktop/libsignal v1 group-update role schema. Keep source data private.
+GROUP_UPDATE_FIELDS = {
+    "genericGroupUpdate": {"updaterAci":"aci"},
+    "groupCreationUpdate": {"updaterAci":"aci"},
+    "groupNameUpdate": {"updaterAci":"aci","newGroupName":"string"},
+    "groupAvatarUpdate": {"updaterAci":"aci","wasRemoved":"bool"},
+    "groupDescriptionUpdate": {"updaterAci":"aci","newDescription":"string"},
+    "groupMembershipAccessLevelChangeUpdate": {"updaterAci":"aci","accessLevel":"enum"},
+    "groupMemberLabelAccessLevelChangeUpdate": {"updaterAci":"aci","accessLevel":"enum"},
+    "groupAttributesAccessLevelChangeUpdate": {"updaterAci":"aci","accessLevel":"enum"},
+    "groupAnnouncementOnlyChangeUpdate": {"updaterAci":"aci","isAnnouncementOnly":"bool"},
+    "groupAdminStatusUpdate": {"updaterAci":"aci","memberAci":"aci","wasAdminStatusGranted":"bool"},
+    "groupMemberLeftUpdate": {"aci":"aci"},
+    "groupMemberRemovedUpdate": {"removerAci":"aci","removedAci":"aci","deleteData":"bool"},
+    "selfInvitedToGroupUpdate": {"inviterAci":"aci"},
+    "selfInvitedOtherUserToGroupUpdate": {"inviteeServiceId":"service"},
+    "groupUnknownInviteeUpdate": {"inviterAci":"aci","inviteeCount":"uint32"},
+    "groupInvitationAcceptedUpdate": {"inviterAci":"aci","newMemberAci":"aci"},
+    "groupInvitationDeclinedUpdate": {"inviterAci":"aci","inviteeAci":"aci"},
+    "groupMemberJoinedUpdate": {"newMemberAci":"aci"},
+    "groupMemberAddedUpdate": {"updaterAci":"aci","newMemberAci":"aci","hadOpenInvitation":"bool","inviterAci":"aci"},
+    "groupSelfInvitationRevokedUpdate": {"revokerAci":"aci"},
+    "groupInvitationRevokedUpdate": {"updaterAci":"aci","invitees":"invitees"},
+    "groupJoinRequestUpdate": {"requestorAci":"aci"},
+    "groupJoinRequestApprovalUpdate": {"requestorAci":"aci","updaterAci":"aci","wasApproved":"bool"},
+    "groupJoinRequestCanceledUpdate": {"requestorAci":"aci"},
+    "groupSequenceOfRequestsAndCancelsUpdate": {"requestorAci":"aci","count":"uint32"},
+    "groupInviteLinkResetUpdate": {"updaterAci":"aci"},
+    "groupInviteLinkEnabledUpdate": {"updaterAci":"aci","linkRequiresAdminApproval":"bool"},
+    "groupInviteLinkAdminApprovalUpdate": {"updaterAci":"aci","linkRequiresAdminApproval":"bool"},
+    "groupInviteLinkDisabledUpdate": {"updaterAci":"aci"},
+    "groupMemberJoinedByLinkUpdate": {"newMemberAci":"aci"},
+    "groupV2MigrationUpdate": {},
+    "groupV2MigrationSelfInvitedUpdate": {},
+    "groupV2MigrationInvitedMembersUpdate": {"invitedMembersCount":"uint32"},
+    "groupV2MigrationDroppedMembersUpdate": {"droppedMembersCount":"uint32"},
+    "groupExpirationTimerUpdate": {"expiresInMs":"uint64","updaterAci":"aci"},
+    "groupTerminateChangeUpdate": {"updaterAci":"aci","deleteData":"bool"},
+}
+
+def _group_details(obj, schema, diagnostics, prefix=""):
+    _fields(obj, set(schema), diagnostics)
+    actors, details = [], {}
+    for field, kind in schema.items():
+        if field not in obj:
+            continue
+        if kind in {"aci", "pni", "service"}:
+            value = _optional_string(obj, field)
+            if value == "":
+                diagnostics.add("empty-group-actor")
+            actors.append({"role": prefix+field, "service_kind": kind, "service_id": value})
+        elif kind == "invitees":
+            for i, invitee in enumerate(_array(obj, field)):
+                extra, _ = _group_details(_object(invitee),
+                    {"inviterAci":"aci","inviteeAci":"aci","inviteePni":"pni"},
+                    diagnostics, f"invitee:{i}:")
+                actors.extend(extra)
+        else:
+            details.update(_typed_fields(obj, {field: kind}, diagnostics))
+    return actors, details
+
+
 def _enum_value(value, names, diagnostics):
     if value is None:
         return None
@@ -644,12 +706,18 @@ def _message(obj: dict[str, Any], entity_id: str, namespace: str,
                     raise InvalidRecord("invalid-group-update-envelope")
                 key, data = next(iter(entry.items()))
                 data = _object(data)
+                schema = GROUP_UPDATE_FIELDS.get(key)
+                if schema is None:
+                    diagnostics.add("uninterpreted-group-update-type")
+                    actors, details = [], {}
+                else:
+                    actors, details = _group_details(data, schema, diagnostics)
                 updates.append({"entity_id": f"{entity_id}:group-update:{index}",
-                                "type": key, "source": data})
+                                "type": key, "source": data, "actors": actors,
+                                "details": details, "supported": schema is not None})
             payload["event"]["updates"] = updates
-            # The full source of every update is retained, but not all actor
-            # roles or group-update subtypes are interpreted yet.
-            diagnostics.add("uninterpreted-group-update-details")
+            if not updates:
+                diagnostics.add("empty-group-update")
         elif event == "simpleUpdate":
             data = update[event]
             _fields(data, {"type"}, diagnostics)

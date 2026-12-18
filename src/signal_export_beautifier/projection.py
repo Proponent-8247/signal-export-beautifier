@@ -222,6 +222,12 @@ class Projection:
                     for status in item.get("send_statuses", []):
                         if status.get("recipient_status") == "resolved":
                             self._add_recipient(status.get("recipient_ref"))
+                    for update in (item.get("event") or {}).get("updates", []):
+                        for actor in update["actors"]:
+                            if actor.get("recipient_status") == "resolved":
+                                self._add_recipient(actor.get("recipient_ref"))
+                            else:
+                                self._warnings.add("selected-group-actor-unresolved")
                     for option in (item.get("poll") or {}).get("options", []):
                         for vote in option["votes"]:
                             if vote.get("voter_status") == "resolved":
@@ -387,6 +393,10 @@ class Projection:
             details = event.get("details", {})
             if event_type == "expirationTimerChange" and "expiresInMs" in details:
                 view["duration_ms"] = details["expiresInMs"]
+            if event_type == "groupChange":
+                view["updates"] = [{"type": u["type"] if u["supported"] else "unsupported",
+                    "actors": [{"role": a["role"], "recipient_id": self._recipient(a.get("recipient_ref"), a.get("recipient_status"))}
+                               for a in u["actors"]]} for u in event.get("updates", [])]
             result["event"] = view
         if item.get("send_statuses"):
             result["delivery"] = [{"recipient_id": self._recipient(v.get("recipient_ref"), v.get("recipient_status")),

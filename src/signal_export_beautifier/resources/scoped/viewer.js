@@ -97,6 +97,11 @@
       });node.append(list);
     }
     if(m.event)node.append(text("p",[m.event.type,m.event.call_type,m.event.direction,m.event.state,m.event.simple_type,m.event.duration_ms===undefined?null:m.event.duration_ms+" ms"].filter(Boolean).join(" · ")));
+    if(m.event&&m.event.updates)for(const update of m.event.updates) {
+      const details=text("p",update.type);
+      for(const actor of update.actors)details.append(text("div",actor.role+": "+sender(actor.recipient_id)));
+      node.append(details);
+    }
     for(const a of m.attachments)download(node,a);
     for(const reaction of m.reactions)node.append(text("span",reaction.emoji+" · "+sender(reaction.author_id),"reaction"));
     if(m.delivery&&m.delivery.length) {

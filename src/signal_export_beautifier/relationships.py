@@ -30,6 +30,7 @@ class RelationshipIndex:
         self.namespace = namespace
         self._entities: Counter[str] = Counter()
         self._recipient_kinds: dict[str, str | None] = {}
+        self._services: dict[tuple[str,str], tuple[str,int]] = {}
         self._conversation_by_recipient: dict[str, tuple[str, int]] = {}
         self._targets: dict[tuple[str, str, str], tuple[str, int]] = {}
         self._record_ids: set[str] = set()
@@ -59,6 +60,11 @@ class RelationshipIndex:
             self._entities[entity] += 1
         if record.kind == "recipient":
             self._recipient_kinds[entity] = payload.get("variant")
+            if payload.get("variant") == "contact":
+                for service in ("aci", "pni"):
+                    value = (payload.get("profile") or {}).get(service)
+                    if isinstance(value,str) and value:
+                        self._add(self._services,(service,value),entity)
         if record.kind == "chat":
             self._add(self._conversation_by_recipient, payload["recipient_id"], entity)
         if record.kind == "chatItem":
@@ -163,6 +169,14 @@ class RelationshipIndex:
                     self._resolve_quote(item["quote"], item, diagnostics)
                 event = item.get("event")
                 if event:
+                    for update in event.get("updates", []):
+                        for actor in update["actors"]:
+                            candidate,count = self._services.get((actor["service_kind"],actor["service_id"]),("",0))
+                            state = self._status(candidate) if count==1 else "ambiguous" if count>1 else "unresolved"
+                            actor["recipient_status"] = state
+                            actor["recipient_ref"] = candidate if state=="resolved" else None
+                            if state!="resolved":
+                                diagnostics.add("group-actor-"+state)
                     for key in ("ringer_id", "started_by_id", "admin_id"):
                         if event.get(key) is not None:
                             ref = key.removesuffix("_id") + "_ref"

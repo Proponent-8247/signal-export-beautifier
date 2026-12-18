@@ -47,6 +47,9 @@ def search_entry(message, chunk, slot, labels):
                 values.extend(labels.get(v["recipient_id"], "") for v in group)
         if "event" in item:
             values.extend(v for v in item["event"].values() if isinstance(v, str))
+            for update in item["event"].get("updates", []):
+                values.append(update["type"])
+                values.extend(labels.get(a["recipient_id"], "") for a in update["actors"])
         for attachment in item["attachments"]:
             values.append(attachment["label"])
         pending.extend(reversed(item["revisions"]))
