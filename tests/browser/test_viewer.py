@@ -35,6 +35,7 @@ class OfflineViewerTests(unittest.TestCase):
         old_stamp=str(int(datetime(2022,1,1,0,30,tzinfo=timezone.utc).timestamp()*1000))
         dst_stamps=[str(int(datetime(2023,11,5,h,30,tzinfo=timezone.utc).timestamp()*1000)) for h in (7,8)]
         active=b"<html><script>window.attachmentCanary=1</script></html>"
+        cls.active_attachment=active
         digest=sha256(active).hexdigest()
         media=source/"files"/digest[:2]
         media.mkdir(parents=True)
@@ -56,6 +57,9 @@ class OfflineViewerTests(unittest.TestCase):
                 del record["standardMessage"]
                 record["updateMessage"]={"individualCall":{"type":"VIDEO_CALL","direction":"OUTGOING",
                     "state":"ACCEPTED","startedCallTimestamp":record["dateSent"]}}
+            if i==21:
+                del record["standardMessage"]
+                record["updateMessage"]={"pinMessage":{"targetSentTimestamp":"1699999999000","authorId":"1"}}
             if i==30:
                 record["standardMessage"]["attachments"]=[{"pointer":{"fileName":"danger.html",
                     "contentType":"text/html","locatorInfo":{"size":len(active),
@@ -129,6 +133,20 @@ class OfflineViewerTests(unittest.TestCase):
         self.assertTrue(link.get_attribute("href").endswith(".bin"))
         expect(messages.first.locator("iframe,object,embed,img,script")).to_have_count(0)
         self.assertIsNone(page.evaluate("window.attachmentCanary ?? null"))
+        # Exercise the actual user-triggered download, not only DOM inspection.
+        with page.expect_download(timeout=15000) as downloaded:
+            link.click()
+        download=downloaded.value
+        self.assertTrue(download.suggested_filename.endswith(".bin"))
+        self.assertEqual(download.path().read_bytes(),self.active_attachment)
+        self.assertEqual(page.url,url)
+        self.assertIsNone(page.evaluate("window.attachmentCanary ?? null"))
+        page.locator("#clear").click()
+        page.locator("#kind").select_option("events")
+        page.locator("#apply").click()
+        expect(messages).to_have_count(2)
+        messages.filter(has_text="pinMessage").get_by_role("button",name="Jump to event target").click()
+        expect(page.locator(".revision.highlight")).to_contain_text("old revision target")
         page.locator("#clear").click()
         page.locator("#query").fill("test 200")
         page.locator("#apply").click()
