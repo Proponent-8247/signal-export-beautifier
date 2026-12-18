@@ -12,6 +12,7 @@ on:
       - 'tests/packaging/**'
       - 'tests/canonical/test_package_boundary.py'
       - 'tests/support/private-temp.ps1'
+      - 'docs/architecture/package-provenance.md'
       - '.github/workflows/package.yml'
   workflow_dispatch:
 permissions:
@@ -35,6 +36,9 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
+      - name: Assert exact candidate checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Prepare protected synthetic-data workspace
         if: runner.os == 'Windows'
         shell: pwsh
