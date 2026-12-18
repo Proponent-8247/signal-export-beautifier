@@ -86,7 +86,7 @@ class _API:
         if self.k.GetDriveTypeW(drive) not in (2, 3):
             raise OSError("source must be on a supported local drive")
         # Backup semantics allows a directory handle. No delete sharing.
-        handle = self.k.CreateFileW(drive, 0x001000a1, 3, None, 3,
+        handle = self.k.CreateFileW(drive, 0x001200a1, 3, None, 3,
                                     0x02000000 | 0x00200000, None)
         if handle in (None, C.c_void_p(-1).value):
             raise C.WinError(C.get_last_error())
@@ -105,7 +105,7 @@ class _API:
         handle = W.HANDLE()
         ios = _IoStatus()
         options = 0x00200000 | 0x20 | (0x1 if directory else 0x40)
-        access = 0x001000a1 if directory else 0x00100089
+        access = 0x001200a1 if directory else 0x00120089
         status = self.n.NtCreateFile(C.byref(handle), access, C.byref(oa), C.byref(ios),
                                      None, 0, 3 if directory else 1, 1, options, None, 0)
         if status < 0:
