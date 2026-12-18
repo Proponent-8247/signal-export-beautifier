@@ -85,6 +85,9 @@ class Extraction(unittest.TestCase):
     def test_no_unbound_global_references(self):
         special = set(dir(builtins)) | {"__file__", "__name__", "__package__",
                                       "__spec__", "__loader__", "__cached__", "__doc__"}
+        # CPython 3.14+ emits a synthetic conditional-annotation bookkeeping name.
+        if sys.version_info >= (3, 14):
+            special.add("__conditional_annotations__")
         for path in PACKAGE.glob("*.py"):
             table = symtable.symtable(path.read_text(encoding="utf-8"), str(path), "exec")
             defined = {s.get_name() for s in table.get_symbols()
