@@ -86,7 +86,7 @@ class _API:
         if self.k.GetDriveTypeW(drive) not in (2, 3):
             raise OSError("source must be on a supported local drive")
         # Backup semantics allows a directory handle. No delete sharing.
-        handle = self.k.CreateFileW(drive, 0x00100081, 3, None, 3,
+        handle = self.k.CreateFileW(drive, 0x001000a1, 3, None, 3,
                                     0x02000000 | 0x00200000, None)
         if handle in (None, C.c_void_p(-1).value):
             raise C.WinError(C.get_last_error())
@@ -105,7 +105,7 @@ class _API:
         handle = W.HANDLE()
         ios = _IoStatus()
         options = 0x00200000 | 0x20 | (0x1 if directory else 0x40)
-        access = 0x00100081 if directory else 0x00100089
+        access = 0x001000a1 if directory else 0x00100089
         status = self.n.NtCreateFile(C.byref(handle), access, C.byref(oa), C.byref(ios),
                                      None, 0, 3 if directory else 1, 1, options, None, 0)
         if status < 0:
@@ -135,15 +135,19 @@ class _API:
             raise C.WinError(C.get_last_error())
         return (identity.VolumeSerialNumber, bytes(identity.FileId))
 
-    def duplicate_fd(self, handle):
-        import msvcrt
+    def duplicate(self, handle):
         process = self.k.GetCurrentProcess()
         duplicate = W.HANDLE()
         if not self.k.DuplicateHandle(process, handle, process, C.byref(duplicate),
                                       0, False, 2):
             raise C.WinError(C.get_last_error())
+        return duplicate.value
+
+    def duplicate_fd(self, handle):
+        import msvcrt
+        duplicate = self.duplicate(handle)
         try:
-            return msvcrt.open_osfhandle(duplicate.value, os.O_RDONLY | os.O_BINARY)
+            return msvcrt.open_osfhandle(duplicate, os.O_RDONLY | os.O_BINARY)
         except BaseException:
             self.k.CloseHandle(duplicate)
             raise
@@ -259,8 +263,12 @@ class WindowsBackend:
         parent = self._handles[-1]
         try:
             if not parts:
-                # A relative "." component is internal, not user supplied.
-                parts = (".",)
+                if not directory:
+                    raise OSError("root is not a file")
+                # Duplicate the acquired directory handle. NT relative opens
+                # do not use the Win32 "." path normalization convention.
+                handles.append(self.api.duplicate(parent))
+                return WindowsHandle(self.api, handles, True)
             for index, name in enumerate(parts):
                 is_dir = index < len(parts)-1 or directory
                 parent = self.api.relative(parent, name, is_dir)
