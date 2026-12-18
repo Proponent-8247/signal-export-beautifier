@@ -1,0 +1,80 @@
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+
+from signal_export_beautifier.derivative import export_bundle
+from signal_export_beautifier.generation import build_archive
+from signal_export_beautifier.projection import ProjectionPolicy
+from signal_export_beautifier.verify_derivative import verify_derivative
+from test_generation import fixture, row
+
+
+class DerivativeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base=Path(self.temp.name).resolve()
+        self.source=self.base/"source"
+        self.archive=self.base/"archive"
+        self.destination=self.base/"view"
+        self.blob=fixture(self.source)
+        with (self.source/"main.jsonl").open("ab") as f:
+            for item in [
+                {"recipient":{"id":"9","contact":{"username":"UNRELATED_PRIVATE_CANARY"}}},
+                {"chat":{"id":"10","recipientId":"9"}},
+                {"chatItem":{"chatId":"10","authorId":"9","dateSent":"1700000000002",
+                             "incoming":{},"standardMessage":{"text":{"body":"UNRELATED_MESSAGE_CANARY"}}}},
+                {"chatItem":{"chatId":"2","authorId":"1","dateSent":"1700000000003",
+                             "outgoing":{},"standardMessage":{"text":{"body":"<script>alert(1)</script>"}}}},
+            ]:
+                f.write(row(item))
+        _, self.result=build_archive(self.source,self.archive)
+        self.chat=self.result.manifest["namespace"]+":conversation:2"
+
+    def test_scoped_both_formats_media_closure_and_move(self):
+        policy=ProjectionPolicy((self.chat,), include_media=True)
+        result=export_bundle(self.archive,self.destination,policy)
+        self.assertEqual(result.status,"valid-complete")
+        self.assertEqual(result.manifest["summary"]["message_count"],2)
+        for p in self.destination.rglob("*"):
+            if p.is_file():
+                data=p.read_bytes()
+                self.assertNotIn(b"UNRELATED_PRIVATE_CANARY",data)
+                self.assertNotIn(b"UNRELATED_MESSAGE_CANARY",data)
+                self.assertNotIn(self.result.manifest["namespace"].encode(),data)
+        messages=[json.loads(x) for x in (self.destination/"messages.jsonl").read_bytes().splitlines()]
+        self.assertEqual(messages[-1]["body"],"<script>alert(1)</script>")
+        self.assertNotIn(b"<script>alert(1)</script>",(self.destination/"chunk-0.js").read_bytes())
+        self.assertEqual(list((self.destination/"media").iterdir())[0].name,self.blob+".bin")
+        moved=self.base/"moved"
+        self.destination.rename(moved)
+        self.assertEqual(verify_derivative(moved,expected_sha256=result.manifest_sha256).status,"valid-complete")
+        self.assertEqual(verify_derivative(moved,expected_sha256="0"*64).status,"invalid")
+
+    def test_redaction_html_only_and_refuse_overwrite(self):
+        policy=ProjectionPolicy((self.chat,),redact_literals=("synthetic",))
+        result=export_bundle(self.archive,self.destination,policy,formats=("html",))
+        self.assertEqual(result.status,"valid-complete")
+        self.assertFalse((self.destination/"media").exists())
+        self.assertFalse((self.destination/"messages.jsonl").exists())
+        self.assertIn(b"[redacted]",(self.destination/"chunk-0.js").read_bytes())
+        self.assertNotIn(b"synthetic",(self.destination/"search.js").read_bytes())
+        with self.assertRaises(FileExistsError):
+            export_bundle(self.archive,self.destination,policy)
+        self.assertEqual(verify_derivative(self.destination).status,"valid-complete")
+
+    def test_jsonl_only_and_tamper(self):
+        result=export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("jsonl",))
+        self.assertEqual(result.status,"valid-complete")
+        self.assertFalse((self.destination/"export.html").exists())
+        (self.destination/"messages.jsonl").write_bytes(b"{}\n")
+        self.assertEqual(verify_derivative(self.destination).status,"invalid")
+
+    def test_fault_no_publication(self):
+        def fault(stage):
+            if stage=="derivative-verified":raise OSError("synthetic failure")
+        with self.assertRaises(OSError):
+            export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),fault=fault)
+        self.assertFalse(self.destination.exists())

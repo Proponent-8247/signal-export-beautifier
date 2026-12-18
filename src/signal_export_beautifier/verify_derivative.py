@@ -10,7 +10,7 @@ import re
 
 from .acquisition import stream_digest
 from .canonical import decode_json
-from .derivative import (ASSETS, CHUNK_SIZE, DERIVATIVE_FORMAT, EXPORTERS,
+from .derivative_format import (ASSETS, CHUNK_SIZE, DERIVATIVE_FORMAT, EXPORTERS,
                          asset_bytes, assignment, js_value, search_entry)
 from .manifest import (UnsupportedArchive, digest_string, keys, nonnegative,
                        parse_wire, read_rows, require, wire)

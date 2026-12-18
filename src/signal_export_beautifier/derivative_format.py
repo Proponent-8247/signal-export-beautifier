@@ -1,0 +1,55 @@
+"""Versioned derivative format helpers shared by producer and verifier."""
+from importlib.resources import files
+
+from .manifest import wire
+
+DERIVATIVE_FORMAT = "signal-export-derivative-v1"
+EXPORTERS = {"html": "html-v1", "jsonl": "jsonl-v1"}
+ASSETS = ("export.html", "viewer.css", "viewer.js")
+CHUNK_SIZE = 256
+
+
+def asset_bytes(name):
+    if name not in ASSETS:
+        raise ValueError("unknown viewer asset")
+    return files("signal_export_beautifier").joinpath("resources", "scoped", name).read_bytes()
+
+
+def js_value(value):
+    # External JS data only, but avoid embedding markup delimiters as well.
+    return wire(value).rstrip(b"\n").replace(b"<", b"\\u003c").replace(
+        b">", b"\\u003e").replace(b"&", b"\\u0026")
+
+
+def assignment(name, value):
+    return b"window." + name.encode("ascii") + b" = " + js_value(value) + b";\n"
+
+
+def search_entry(message, chunk, slot, labels):
+    values = []
+    pending = [message]
+    while pending:
+        item = pending.pop()
+        for v in (item.get("body"), labels.get(item.get("author_id")), item.get("variant")):
+            if isinstance(v, str):
+                values.append(v)
+        quote = item.get("quote")
+        if quote and isinstance(quote.get("body"), str):
+            values.append(quote["body"])
+        for reaction in item["reactions"]:
+            if isinstance(reaction["emoji"], str):
+                values.append(reaction["emoji"])
+            values.append(labels.get(reaction.get("author_id"), ""))
+        if "poll" in item:
+            values.append(item["poll"]["question"] or "")
+            values.extend(v or "" for v in item["poll"]["options"])
+        if "event" in item:
+            values.extend(v for v in item["event"].values() if isinstance(v, str))
+        for attachment in item["attachments"]:
+            values.append(attachment["label"])
+        pending.extend(reversed(item["revisions"]))
+    return {"id": message["id"], "conversation_id": message["conversation_id"],
+            "author_id": message["author_id"], "sent": message["sent"]["utc_ms"],
+            "chunk": chunk, "slot": slot, "text": "\n".join(values)}
+
+

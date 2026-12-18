@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from hashlib import sha256
-from importlib.resources import files
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,53 +14,9 @@ from .projection import Projection, ProjectionPolicy
 from .securefs import SecureRoot, preflight_destination
 from .verify_archive import verify_generation
 
-DERIVATIVE_FORMAT = "signal-export-derivative-v1"
-EXPORTERS = {"html": "html-v1", "jsonl": "jsonl-v1"}
-ASSETS = ("export.html", "viewer.css", "viewer.js")
-CHUNK_SIZE = 256
-
-
-def asset_bytes(name):
-    if name not in ASSETS:
-        raise ValueError("unknown viewer asset")
-    return files("signal_export_beautifier").joinpath("resources", "scoped", name).read_bytes()
-
-
-def js_value(value):
-    # External JS data only, but avoid embedding markup delimiters as well.
-    return wire(value).rstrip(b"\n").replace(b"<", b"\\u003c").replace(
-        b">", b"\\u003e").replace(b"&", b"\\u0026")
-
-
-def assignment(name, value):
-    return b"window." + name.encode("ascii") + b" = " + js_value(value) + b";\n"
-
-
-def search_entry(message, chunk, slot, labels):
-    values = []
-    pending = [message]
-    while pending:
-        item = pending.pop()
-        for v in (item.get("body"), labels.get(item.get("author_id")), item.get("variant")):
-            if isinstance(v, str):
-                values.append(v)
-        quote = item.get("quote")
-        if quote and isinstance(quote.get("body"), str):
-            values.append(quote["body"])
-        for reaction in item["reactions"]:
-            values.append(reaction["emoji"])
-            values.append(labels.get(reaction.get("author_id"), ""))
-        if "poll" in item:
-            values.append(item["poll"]["question"] or "")
-            values.extend(v or "" for v in item["poll"]["options"])
-        if "event" in item:
-            values.extend(v for v in item["event"].values() if isinstance(v, str))
-        for attachment in item["attachments"]:
-            values.append(attachment["label"])
-        pending.extend(reversed(item["revisions"]))
-    return {"id": message["id"], "conversation_id": message["conversation_id"],
-            "author_id": message["author_id"], "sent": message["sent"]["utc_ms"],
-            "chunk": chunk, "slot": slot, "text": "\n".join(values)}
+from .derivative_format import (ASSETS, CHUNK_SIZE, DERIVATIVE_FORMAT, EXPORTERS,
+                                asset_bytes, assignment, js_value, search_entry)
+from .verify_derivative import verify_derivative
 
 
 def _write(stream, data):
@@ -146,7 +101,6 @@ def _emit(stage, objects, projection, formats):
 def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                   formats=("html", "jsonl"), fault=None):
     """Stage and verify a new scoped directory. Existing targets are refused."""
-    from .verify_derivative import verify_derivative
     archive, destination = Path(archive), Path(destination)
     if not formats or any(f not in EXPORTERS for f in formats) or len(set(formats)) != len(formats):
         raise ValueError("choose supported unique exporter formats")
