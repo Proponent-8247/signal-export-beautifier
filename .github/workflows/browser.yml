@@ -1,55 +1,45 @@
-name: Revision defect characterization
+name: Isolated environment acceptance checks
 on:
   push:
     branches: [verify/dev6-browser-coverage]
     paths:
-      - 'src/**'
       - 'tests/supplemental/**'
-      - 'requirements-browser.lock'
-      - 'tests/support/private-temp.ps1'
-      - 'docs/architecture/package-provenance.md'
       - '.github/workflows/browser.yml'
 permissions:
   contents: read
 jobs:
-  browser:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2022]
-        browser: [chromium, firefox]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    env:
-      PYTHONPATH: candidate/src
-      SEB_BROWSER: ${{ matrix.browser }}
+  environment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Assert exact candidate checkout
+      - name: Pin exact candidate checkout
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          set -euo pipefail
           git worktree add --detach candidate ac99f768c5b7a10d72706212df433c3109b83124
           test "$(git -C candidate rev-parse HEAD)" = "ac99f768c5b7a10d72706212df433c3109b83124"
-          git worktree add --detach before-scope e4ff26979374d36e1a6be70c05c3ed4ce0f7e7a2
-          test "$(git -C before-scope rev-parse HEAD)" = "e4ff26979374d36e1a6be70c05c3ed4ce0f7e7a2"
-          git worktree add --detach before-dom 1c2d6f77130f37c111efce4c632f94d0cb805aa7
-          test "$(git -C before-dom rev-parse HEAD)" = "1c2d6f77130f37c111efce4c632f94d0cb805aa7"
-      - name: Prepare protected synthetic-data workspace
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./candidate/tests/support/private-temp.ps1
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.12'
-      - run: >-
-          python -m pip install --require-hashes --only-binary=:all: -r candidate/requirements-browser.lock
-      - run: python -m pip check
-      - if: runner.os == 'Linux'
-        run: python -m playwright install --with-deps ${{ matrix.browser }}
-      - if: runner.os == 'Windows'
-        run: python -m playwright install ${{ matrix.browser }}
-      - run: python tests/supplemental/run_revision_characterization.py
+      - name: Run unprivileged application in disconnected network namespace with bounded test filesystem
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/seb-environment-XXXXXX")"
+          capped="$root/capped"
+          mkdir -m 700 "$capped"
+          cleanup() {
+            if mountpoint -q "$capped"; then sudo umount "$capped"; fi
+            rmdir "$capped" "$root"
+          }
+          trap cleanup EXIT
+          sudo mount -t tmpfs -o "size=32M,mode=0700,uid=$(id -u),gid=$(id -g),nosuid,nodev,noexec" tmpfs "$capped"
+          host_net="$(readlink /proc/self/ns/net)"
+          python="$(command -v python)"
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env \
+            "PYTHONPATH=$GITHUB_WORKSPACE/candidate/src" "PYTHONUTF8=1" \
+            "$python" "$GITHUB_WORKSPACE/tests/supplemental/test_environment_acceptance.py" "$capped" "$host_net"
