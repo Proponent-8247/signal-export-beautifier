@@ -211,9 +211,9 @@ def _text(text: Any, diagnostics: set[str]) -> tuple[str | None, list[Any]]:
             raise InvalidRecord("conflicting-body-range")
         if "mentionAci" in item:
             _optional_string(item, "mentionAci")
-        if "style" in item and item["style"] not in (
+        if "style" in item and (type(item["style"]) not in (str, int) or item["style"] not in (
                 "NONE", "BOLD", "ITALIC", "SPOILER", "STRIKETHROUGH", "MONOSPACE",
-                0, 1, 2, 3, 4, 5):
+                0, 1, 2, 3, 4, 5)):
             diagnostics.add("unsupported-body-style")
     return body, ranges
 
@@ -286,6 +286,9 @@ def _quote(value: Any, owner: str, namespace: str, diagnostics: set[str]) -> dic
     author = _uint64(obj.get("authorId"))
     if author is None:
         diagnostics.add("invalid-or-missing-quote-author")
+    _typed_fields(obj, {"privateReplyGroupRecipientId": "uint64", "unknownPrivateReply": "bool"}, diagnostics)
+    if "privateReplyGroupRecipientId" in obj and "unknownPrivateReply" in obj:
+        raise InvalidRecord("conflicting-private-reply-context")
     target = timestamp(obj, "targetSentTimestamp")
     _check_timestamp(target, diagnostics)
     body, ranges = _text(obj["text"], diagnostics) if "text" in obj else (None, [])

@@ -222,7 +222,7 @@ class WindowsHandle:
 
 class WindowsBackend:
     def __init__(self, root: Path):
-        from .securefs import portable_component
+        from .pathrules import portable_component
         if (not root.is_absolute() or len(root.drive) != 2 or root.drive[1] != ":"
                 or ".." in root.parts):
             raise OSError("absolute local drive root required")

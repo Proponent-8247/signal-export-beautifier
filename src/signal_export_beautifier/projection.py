@@ -53,15 +53,9 @@ def _walk_messages(payload: dict[str, Any]):
 
 
 def _attachment_refs(item: dict[str, Any]):
+    # The exporter must receive only blobs actually referenced by this view.
+    # Quote thumbnails and link previews are deliberately excluded.
     yield from item.get("attachments", [])
-    quote = item.get("quote")
-    if quote:
-        for attachment in quote.get("attachments", []):
-            if attachment.get("thumbnail"):
-                yield attachment["thumbnail"]
-    for preview in item.get("link_previews", []):
-        if preview.get("image"):
-            yield preview["image"]
 
 
 def _name(profile: dict[str, Any] | None, variant: str | None, account: dict[str, Any],
@@ -126,6 +120,8 @@ class Projection:
     def __init__(self, records: Callable[[], Iterable[CanonicalRecord]], policy: ProjectionPolicy,
                  *, source_complete: bool, media: Mapping[str, dict[str, Any]] | None = None):
         self._factory = records
+        self._redaction = (re.compile("|".join(re.escape(v) for v in sorted(set(policy.redact_literals),
+                              key=lambda x: (-len(x), x)))) if policy.redact_literals else None)
         self.policy = policy
         self._media = media or {}
         self._selected = {entity: f"chat-{i+1}" for i, entity in enumerate(sorted(policy.conversation_ids))}
@@ -255,11 +251,7 @@ class Projection:
     def _redact(self, value: Any) -> str | None:
         if not isinstance(value, str):
             return None
-        if not self.policy.redact_literals:
-            return value
-        pattern = "|".join(re.escape(v) for v in sorted(set(self.policy.redact_literals),
-                                                         key=lambda x: (-len(x), x)))
-        return re.sub(pattern, "[redacted]", value)
+        return self._redaction.sub("[redacted]", value) if self._redaction else value
 
     @property
     def recipients(self) -> list[dict[str, Any]]:
@@ -294,6 +286,7 @@ class Projection:
         for value in item.get("body_ranges", []):
             if (isinstance(value, dict) and type(value.get("start")) is int
                     and type(value.get("length")) is int
+                    and isinstance(value.get("style"), str)
                     and value.get("style") in {"BOLD", "ITALIC", "SPOILER", "STRIKETHROUGH", "MONOSPACE"}):
                 result.append({"start": value["start"], "length": value["length"], "style": value["style"]})
         return result
