@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "signal-export-beautifier"
+version = "1.0.0.dev0"
+description = "Local Signal Desktop export viewer and archival tools"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.optional-dependencies]
+interactive = ["questionary==2.1.1"]
+
+[project.scripts]
+signal-export-beautifier = "signal_export_beautifier.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+
+[tool.setuptools.package-data]
+signal_export_beautifier = [
+    "resources/*.html",
+    "resources/*.css",
+    "resources/*.js",
+    "resources/images/icons/*.png",
+    "resources/images/avatars/*.png",
+]

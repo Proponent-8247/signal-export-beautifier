@@ -1,0 +1,9 @@
+include LICENSE README.md pyproject.toml signal-export-beautifier.py MANIFEST.in
+recursive-include src/signal_export_beautifier *.py *.html *.css *.js *.png
+prune tests
+prune docs
+prune .github
+prune images
+exclude screenshot-preview-calls.png screenshot-preview-chats.png
+global-exclude *.py[cod]
+global-exclude __pycache__
