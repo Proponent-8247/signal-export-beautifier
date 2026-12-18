@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 from decimal import Decimal
 from hashlib import sha256
 import json
+from itertools import chain
 import re
 from typing import Any, BinaryIO, Iterator
 
@@ -512,7 +513,6 @@ class CanonicalReader:
             metadata_ok = False
             metadata_error = str(exc)
         first = self._main.readline()
-        self._main.seek(0)
         try:
             header = _object(decode_json(first))
             header_ok = header.get("version") == "1"
@@ -528,7 +528,7 @@ class CanonicalReader:
                            metadata_disposition, metadata, diagnostics=diagnostics)
         digest = sha256()
         offset = 0
-        for ordinal, raw in enumerate(self._main, 1):
+        for ordinal, raw in enumerate(chain((first,) if first else (), self._main), 1):
             digest.update(raw)
             source = None
             payload = None
