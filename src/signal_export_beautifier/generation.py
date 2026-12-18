@@ -147,7 +147,8 @@ def _emit_generation(source, inventory, generation, fault):
     return sha256(raw).hexdigest()
 
 
-def build_archive(source_path: Path, destination: Path, *, best_effort=False, fault=None):
+def build_archive(source_path: Path, destination: Path, *, best_effort=False, fault=None,
+                  expected_source_sha256=None):
     """Build and verify a new generation; never modify previous generations.
 
     The fault hook is an internal test seam. Any prepublication exception
@@ -158,6 +159,8 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
     with SecureRoot(source_path) as source:
         preflight_destination(source, destination)
         inventory = snapshot(source)
+        require(expected_source_sha256 is None or expected_source_sha256 == inventory.sha256,
+                "planned source inventory changed")
         fault("inventory-frozen")
         with SecureRoot(destination.parent) as parent:
             require(source.identity not in parent.ancestors, "destination overlaps source")

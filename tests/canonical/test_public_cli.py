@@ -1,0 +1,61 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from signal_export_beautifier.cli import main
+from test_generation import fixture
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base=Path(self.temp.name).resolve()
+        self.source=self.base/"source"
+        self.archive=self.base/"archive"
+        self.view=self.base/"view"
+
+    def call(self,*args):
+        stdout,stderr=io.StringIO(),io.StringIO()
+        with contextlib.redirect_stdout(stdout),contextlib.redirect_stderr(stderr):
+            status=main([str(v) for v in args])
+        return status,json.loads(stdout.getvalue()) if stdout.getvalue() else None,stderr.getvalue()
+
+    def test_end_to_end_noninteractive(self):
+        fixture(self.source)
+        status,plan,_=self.call("plan","-i",self.source,"-o",self.archive)
+        self.assertEqual(status,0)
+        self.assertFalse(self.archive.exists())
+        status,built,_=self.call("build","-i",self.source,"-o",self.archive,
+                                 "--expect-source-sha256",plan["source_sha256"])
+        self.assertEqual(status,0)
+        status,listed,_=self.call("list","-i",self.archive)
+        self.assertEqual(status,0)
+        status,exported,_=self.call("export","-i",self.archive,"-o",self.view,
+                                     "--chat",listed["conversations"][0]["id"],"--format","both")
+        self.assertEqual(status,0)
+        self.assertEqual(self.call("verify","-i",self.view,"--expect-manifest-sha256",
+                                    exported["manifest_sha256"])[0],0)
+        self.assertEqual(self.call("verify","-i",self.archive)[0],0)
+        self.assertEqual(self.call("recover","-i",self.archive)[0],0)
+        self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--all-chats")[0],1)
+
+    def test_incomplete_exit_and_no_legacy_overwrite(self):
+        fixture(self.source,unknown=True)
+        self.assertEqual(self.call("build","-i",self.source,"-o",self.archive)[0],3)
+        self.assertFalse((self.archive/"CURRENT").exists())
+        self.assertEqual(self.call("build","-i",self.source,"-o",self.archive,"--best-effort")[0],3)
+        self.assertEqual(self.call("verify","-i",self.archive)[0],3)
+        self.view.mkdir()
+        (self.view/".signal-export-beautifier").write_text("old")
+        self.assertEqual(self.call("-i",self.source,"-o",self.view,"--all-chats")[0],2)
+        self.assertTrue((self.view/".signal-export-beautifier").exists())
+
+    def test_plan_change_refuses_before_writes(self):
+        fixture(self.source)
+        self.assertEqual(self.call("build","-i",self.source,"-o",self.archive,
+                                   "--expect-source-sha256","0"*64)[0],1)
+        self.assertFalse(self.archive.exists())

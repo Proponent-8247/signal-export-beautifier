@@ -99,7 +99,7 @@ def _emit(stage, objects, projection, formats):
 
 
 def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
-                  formats=("html", "jsonl"), fault=None):
+                  formats=("html", "jsonl"), fault=None, expected_manifest_sha256=None):
     """Stage and verify a new scoped directory. Existing targets are refused."""
     archive, destination = Path(archive), Path(destination)
     if not formats or any(f not in EXPORTERS for f in formats) or len(set(formats)) != len(formats):
@@ -110,6 +110,8 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
         preflight_destination(root.root, destination)
         pointer = _pointer(root)
         require(pointer is not None, "archive has no published generation")
+        require(expected_manifest_sha256 is None or pointer["manifest_sha256"] == expected_manifest_sha256,
+                "selected archive generation changed")
         generation_path = root.path / "generations" / pointer["generation"]
         result = verify_generation(generation_path, expected_sha256=pointer["manifest_sha256"])
         require(result.valid, "source archive failed verification")

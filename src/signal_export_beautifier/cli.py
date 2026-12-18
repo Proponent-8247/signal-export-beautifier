@@ -1,234 +1,207 @@
-"""Cli components of Signal Export Beautifier."""
+"""Public command-line interface for verified preservation and scoped exports."""
 from __future__ import annotations
 
 import argparse
-import datetime as _dt
-import json
-import sys
-import traceback
+from collections import Counter
 from pathlib import Path
-from typing import Dict
-from typing import List
-from typing import Optional
+import sys
 
-from .archive import (
-    write_archive,
-)
-from .config import (
-    BuildOptions,
-)
-from .constants import (
-    SENSITIVE_FIELDS,
-    SENSITIVE_PATH_HINTS,
-)
-from .importers import (
-    parse_export,
-)
-from .recipients import (
-    build_recipient_lookup,
-    display_name_from_recipient,
-    own_match_values,
-    resolve_chat_recipient,
-)
-from .terminal import (
-    TerminalProgress,
-    debug_reports_explanation,
-    eprint,
-    load_questionary,
-    log,
-    normalize_user_path_text,
-    print_final_success,
-    print_interactive_prompt_header,
-    prompt_checkbox,
-    prompt_filepath,
-    prompt_select,
-    prompt_yes_no_select,
-    run_terminal_intro,
-    should_show_terminal_intro,
-)
+from .acquisition import snapshot
+from .canonical import CanonicalReader, canonical_json
+from .derivative import export_bundle
+from .generation import (IncompleteArchive, build_archive, inspect_recovery, open_archive,
+                         promote_generation, verify_current, _pointer)
+from .manifest import read_canonical, require
+from .private_workspace import PrivateDirectory
+from .projection import IncompleteProjection, ProjectionPolicy
+from .relationships import RelationshipIndex
+from .securefs import SecureRoot, preflight_destination
+from .verify_archive import verify_generation
+from .verify_derivative import verify_derivative
+
+APP_VERSION = "v1.0.0.dev0"
+EXIT = {"valid-complete": 0, "invalid": 1, "valid-incomplete": 3, "unsupported": 4}
 
 
-def choose_options(args: argparse.Namespace) -> BuildOptions:
-    questionary = load_questionary() if not (args.input and args.no_interactive) else None
-    if not questionary and not args.input:
-        raise RuntimeError("questionary is not installed. See the README for the locked optional interactive dependencies")
-
-    if not (args.input and args.no_interactive):
-        print_interactive_prompt_header()
-
-    input_raw = args.input or prompt_filepath("Paste the Signal export folder path (contains main.jsonl):")
-    input_dir = Path(normalize_user_path_text(input_raw)).expanduser().resolve()
-    if not input_dir.exists() or not input_dir.is_dir():
-        raise FileNotFoundError(f"Input directory does not exist: {input_dir}")
-    if not (input_dir / "main.jsonl").is_file():
-        raise FileNotFoundError(f"Missing main.jsonl in Signal export folder: {input_dir}")
-
-    log(f"Using Signal export folder: {input_dir}")
-    log("Reading metadata.json and main.jsonl...")
-    parsed = parse_export(input_dir)
-    total_items = sum(len(v) for v in parsed.chat_items_by_chat_id.values())
-    log(f"Parsed {parsed.total_lines} JSONL lines, {len(parsed.chats)} chats, {total_items} chatItems, {len(parsed.parse_errors)} parse errors.")
-
-    if args.output:
-        output_raw = args.output
-    elif args.input and args.no_interactive:
-        output_raw = str(input_dir.parent / f"signal-export-{_dt.datetime.now().strftime('%Y-%m-%d')}")
-    else:
-        output_raw = ""
-        while not normalize_user_path_text(output_raw):
-            output_raw = prompt_filepath("Where should the beautified archive be saved to?", default="")
-    output_dir = Path(normalize_user_path_text(output_raw)).expanduser().resolve()
-
-    strict_output_path = bool(args.input and args.no_interactive and args.output)
-    marker = output_dir / ".signal-export-beautifier"
-    if output_dir.exists() and output_dir.is_dir() and not marker.exists() and not strict_output_path:
-        nested_name = f"signal-export-{_dt.datetime.now().strftime('%Y-%m-%d-%H%M%S')}"
-        nested_output_dir = output_dir / nested_name
-        log(f"Output folder exists, so a new archive folder will be created inside it: {nested_output_dir}")
-        output_dir = nested_output_dir
-    log(f"Archive output folder: {output_dir}")
-
-    copy_media = not args.no_media
-    debug = bool(args.debug)
-    reveal_owner_details = not bool(getattr(args, "hide_owner", False))
-
-    include_sensitive_fields: set[str] = set()
-
-    if not (args.input and args.no_interactive):
-        copy_media = prompt_yes_no_select(
-            "Copy all media into generated archive?",
-            "Yes (Default)",
-            "No",
-            default_yes=True,
-        )
-
-        while True:
-            debug_answer = prompt_select(
-                "Write debug reports?",
-                ["Yes", "No (Default)", "What does this mean?"],
-                default="No (Default)",
-            )
-            if debug_answer == "What does this mean?":
-                debug_reports_explanation()
-                continue
-            debug = debug_answer == "Yes"
-            break
-
-        if debug:
-            sensitive_choices = sorted(SENSITIVE_FIELDS | SENSITIVE_PATH_HINTS)
-            include_sensitive_fields = set(prompt_checkbox(
-                "Select sensitive metadata fields to include",
-                sensitive_choices,
-                default=[],
-            ))
-            if include_sensitive_fields:
-                log("Sensitive metadata selected for export/debug: " + ", ".join(sorted(include_sensitive_fields)))
-            else:
-                log("No sensitive metadata fields selected for export/debug.")
-
-    selected_chat_ids: Optional[set[str]] = None
-    all_ids = sorted(set(parsed.chats.keys()) | set(parsed.chat_items_by_chat_id.keys()))
-    recipient_lookup = build_recipient_lookup(parsed.recipients)
-    own_values = own_match_values(parsed.account, parsed.recipients)
-    if args.all_chats or (args.input and args.no_interactive):
-        selected_chat_ids = None
-    else:
-        mode = prompt_select(
-            "Which chats should be included in the archive?",
-            ["All chats (Default)", "Choose chats"],
-            default="All chats (Default)",
-        )
-        if mode == "Choose chats":
-            labels: List[str] = []
-            label_to_id: Dict[str, str] = {}
-            for cid in all_ids:
-                chat = parsed.chats.get(cid, {"id": cid})
-                raw_items = parsed.chat_items_by_chat_id.get(cid, [])
-                _rec_id, recipient = resolve_chat_recipient(
-                    chat_id=cid,
-                    chat=chat,
-                    recipient_lookup=recipient_lookup,
-                    raw_items=raw_items,
-                    own_values=own_values,
-                )
-                title = display_name_from_recipient(recipient, chat, fallback=f"Chat {cid}")
-                count = len(raw_items)
-                label = f"{title} ({count}) [{cid}]"
-                labels.append(label)
-                label_to_id[label] = cid
-            picked = prompt_checkbox("Select chats to include", labels, default=labels)
-            selected_chat_ids = {label_to_id[x] for x in picked if x in label_to_id}
-            log(f"Selected {len(selected_chat_ids)} chat(s) for export.")
-        else:
-            log("Selected all chats for export.")
-
-    if not (args.input and args.no_interactive):
-        reveal_owner_details = prompt_yes_no_select(
-            "Do you want to reveal the Signal account owner username, display name, and desktop version in the archive?",
-            "Yes (Preferred if you want to see owner account details)",
-            "No (Preferred if keeping owner hidden inside the export is ideal)",
-            default_yes=True,
-        )
-
-    log("Media copy: " + ("enabled" if copy_media else "disabled"))
-    log("Debug reports: " + ("enabled" if debug else "disabled"))
-    log("Owner account details: " + ("visible" if reveal_owner_details else "hidden"))
-
-    options = BuildOptions(
-        input_dir=input_dir,
-        output_dir=output_dir,
-        selected_chat_ids=selected_chat_ids,
-        copy_media=copy_media,
-        debug=debug,
-        include_sensitive_fields=include_sensitive_fields,
-        reveal_owner_details=reveal_owner_details,
-    )
-    options._parsed = parsed
-    return options
-
-def build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Build a static Signal-like HTML archive from a Signal export folder.")
-    p.add_argument("--input", "-i", help="Signal export folder containing metadata.json/main.jsonl/files/.")
-    p.add_argument("--output", "-o", help="Output archive folder.")
-    p.add_argument("--all-chats", action="store_true", help="Include all chats without prompting for chat selection.")
-    p.add_argument("--no-media", action="store_true", help="Do not copy media; render attachments as metadata cards.")
-    p.add_argument("--debug", action="store_true", help="Write debug reports.")
-    p.add_argument("--hide-owner", action="store_true", help="Hide Signal account owner details and desktop version in the generated archive.")
-    p.add_argument("--no-interactive", action="store_true", help="Run from CLI flags only where possible.")
-    return p
+def _path(value):
+    # Do not resolve or follow symlinks/reparse points before capability checks.
+    return Path(value).expanduser().absolute()
 
 
-def main() -> int:
-    args = build_arg_parser().parse_args()
-    progress: Optional[TerminalProgress] = None
+def _print(value):
+    print(canonical_json(value))
+
+
+def _status(result):
+    _print({"status": result.status, "reason": result.reason,
+            "manifest_sha256": result.manifest_sha256})
+    return EXIT.get(result.status, 1)
+
+
+def _source_report(source, destination=None, *, full=False):
+    with SecureRoot(source) as root:
+        if destination is not None:
+            preflight_destination(root, destination)
+        inv = snapshot(root, include_media=full)
+        with root.open_file("metadata.json") as metadata, root.open_file("main.jsonl") as main:
+            reader = CanonicalReader(metadata, main)
+            index = RelationshipIndex.build(reader.namespace, reader.records())
+            namespace = reader.namespace
+        counts = Counter()
+        chats = []
+        with root.open_file("metadata.json") as metadata, root.open_file("main.jsonl") as main:
+            reader = CanonicalReader(metadata, main)
+            require(namespace == reader.namespace, "source changed during inspection")
+            for record in reader.records():
+                item = index.resolve(record)
+                counts[item.disposition] += 1
+                if item.kind == "chat" and item.payload and item.payload.get("entity_id"):
+                    chats.append(item.payload["entity_id"])
+        require(snapshot(root, include_media=full) == inv, "source changed during inspection")
+        return {"status":"planned" if destination else "inspected",
+                "source_sha256":inv.sha256,"full_source_inventory":full,
+                "files":len(inv.files),"bytes":sum(e.length for e in inv.files),
+                "namespace":namespace,"dispositions":dict(counts),
+                "conversation_ids":sorted(set(chats)),
+                "interpretation_complete_before_media":counts.keys() <= {"interpreted","blank"}}
+
+
+def _archive_chats(path, *, expected=None):
+    with open_archive(path) as root, root.lock_file("LOCK"):
+        pointer = _pointer(root)
+        require(pointer is not None, "no published generation")
+        require(expected is None or pointer["manifest_sha256"] == expected, "archive changed")
+        generation = root.path/"generations"/pointer["generation"]
+        result = verify_generation(generation,expected_sha256=pointer["manifest_sha256"])
+        require(result.valid,"private archive failed verification")
+        counts=Counter()
+        chats={}
+        with PrivateDirectory.open(generation) as private:
+            with private.read_file("canonical.jsonl") as stream:
+                for record in read_canonical(stream):
+                    if not record.payload:
+                        continue
+                    if record.kind=="chat":
+                        key=record.payload.get("entity_id")
+                        if key:
+                            require(key not in chats,"ambiguous conversation identity")
+                            chats[key]=True
+                    elif record.kind=="chatItem":
+                        counts[record.payload.get("conversation_ref")]+=1
+        return result, [{"id":key,"message_count":counts[key]} for key in sorted(chats)]
+
+
+def _redactions(path):
+    if path is None:
+        return ()
+    with SecureRoot(path.parent) as root, root.open_file(path.name) as stream:
+        return tuple(line for line in stream.read().decode("utf-8").splitlines() if line)
+
+
+def build_arg_parser():
+    parser=argparse.ArgumentParser(description="Private Signal preservation and verified scoped derivatives")
+    parser.add_argument("--version",action="version",version=APP_VERSION)
+    commands=parser.add_subparsers(dest="command",required=True)
+    def command(name, description):
+        p=commands.add_parser(name,help=description,description=description)
+        p.add_argument("--no-interactive",action="store_true",help="All commands are noninteractive")
+        return p
+    def source(p):
+        p.add_argument("-i","--input",required=True,type=_path)
+    def output(p):
+        p.add_argument("-o","--output",required=True,type=_path)
+    def best(p):
+        p.add_argument("--best-effort",action="store_true",help="Explicitly allow incomplete interpretation (exit 3)")
+    def expected(p):
+        p.add_argument("--expect-manifest-sha256",help="Trusted externally recorded manifest digest")
+    p=command("inspect","Read metadata and JSONL through secure handles; no media scan")
+    source(p)
+    p=command("plan","Freeze full source inventory and check destination without writing")
+    source(p);output(p)
+    p=command("build","Publish a private generation, preserving all raw source bytes")
+    source(p);output(p);best(p)
+    p.add_argument("--expect-source-sha256",help="Require the full source digest from plan before writing")
+    p=command("list","List stable private conversation IDs and counts")
+    source(p);expected(p)
+    p=command("export","Publish a new portable scoped derivative")
+    source(p);output(p);best(p);expected(p)
+    selection=p.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--chat",action="append",help="Stable ID from list; repeat to select multiple")
+    selection.add_argument("--all-chats",action="store_true",help="Explicitly select every interpreted conversation")
+    media=p.add_mutually_exclusive_group()
+    media.add_argument("--include-media",action="store_true",help="Include verified inert attachment downloads")
+    media.add_argument("--no-media",action="store_true",help="Exclude all media (default)")
+    owner=p.add_mutually_exclusive_group()
+    owner.add_argument("--hide-owner",action="store_true",help="Use generic owner label (default)")
+    owner.add_argument("--show-owner",action="store_true",help="Allow exported owner display label")
+    p.add_argument("--mode",choices=("share","private-viewer"),default="share")
+    p.add_argument("--format",choices=("html","jsonl","both"),default="html")
+    p.add_argument("--redact-file",type=_path,help="UTF-8 file, one case-sensitive literal per line; incompatible with media")
+    p=command("verify","Verify a private archive or portable derivative")
+    source(p);expected(p)
+    p=command("recover","Inspect candidates or explicitly promote a pinned candidate")
+    source(p);best(p)
+    p.add_argument("--generation",help="Generation ID to promote")
+    expected(p)
+    return parser
+
+
+def main(argv=None):
+    argv=list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in {"-i","--input","-o","--output","--all-chats","--no-media",
+                             "--hide-owner","--debug","--no-interactive"}:
+        print("Legacy one-step rendering is disabled. Use build -i SOURCE -o PRIVATE, then "
+              "list -i PRIVATE and export -i PRIVATE -o NEW_VIEW --chat ID. "
+              "No legacy directory is replaced.",file=sys.stderr)
+        return 2
+    parser=build_arg_parser()
+    args=parser.parse_args(argv)
     try:
-        if should_show_terminal_intro(args):
-            run_terminal_intro()
-        options = choose_options(args)
-        parsed = getattr(options, "_parsed", None)
-        if parsed is None:
-            parsed = parse_export(options.input_dir)
-        if options.output_dir.exists():
-            marker = options.output_dir / ".signal-export-beautifier"
-            if marker.exists():
-                log(f"Previous beautified archive detected and will be replaced: {options.output_dir}")
-            else:
-                raise FileExistsError(f"Output folder exists and is not a previous build: {options.output_dir}")
-        progress = TerminalProgress(enabled=not args.no_interactive)
-        progress.update(1, "Starting export build")
-        write_archive(parsed, options, progress)
-        progress.finish(clear=True)
-        print_final_success(options.output_dir)
-        return 0
+        if args.command in {"inspect","plan"}:
+            report=_source_report(args.input,getattr(args,"output",None),full=args.command=="plan")
+            _print(report)
+            return 0 if report["interpretation_complete_before_media"] else 3
+        if args.command=="build":
+            generation,result=build_archive(args.input,args.output,best_effort=args.best_effort,
+                                            expected_source_sha256=args.expect_source_sha256)
+            _print({"generation":generation,"status":result.status,"manifest_sha256":result.manifest_sha256})
+            return EXIT[result.status]
+        if args.command=="list":
+            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256)
+            _print({"status":result.status,"manifest_sha256":result.manifest_sha256,"conversations":chats})
+            return EXIT[result.status]
+        if args.command=="export":
+            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256)
+            selection=tuple(v["id"] for v in chats) if args.all_chats else tuple(args.chat)
+            policy=ProjectionPolicy(selection,mode=args.mode,include_media=args.include_media,
+                                    hide_owner=not args.show_owner,redact_literals=_redactions(args.redact_file),
+                                    best_effort=args.best_effort)
+            formats=("html","jsonl") if args.format=="both" else (args.format,)
+            return _status(export_bundle(args.input,args.output,policy,formats=formats,
+                                         expected_manifest_sha256=result.manifest_sha256))
+        if args.command=="verify":
+            with SecureRoot(args.input) as root:
+                private="FORMAT" in root.listdir()
+            verify=verify_current if private else verify_derivative
+            return _status(verify(args.input,expected_sha256=args.expect_manifest_sha256))
+        if args.command=="recover":
+            if args.generation:
+                if not args.expect_manifest_sha256:
+                    parser.error("--generation requires --expect-manifest-sha256")
+                return _status(promote_generation(args.input,args.generation,
+                               args.expect_manifest_sha256,best_effort=args.best_effort))
+            if args.expect_manifest_sha256:
+                parser.error("an expected recovery digest requires --generation")
+            _print({"candidates":inspect_recovery(args.input)})
+            return 0
+    except (IncompleteArchive,IncompleteProjection):
+        print("Strict operation refused incomplete interpretation; use --best-effort only after review.",file=sys.stderr)
+        return 3
     except KeyboardInterrupt:
-        if progress is not None:
-            progress.finish(clear=True)
-        eprint("Cancelled.")
+        print("Cancelled. No unverified candidate will be promoted.",file=sys.stderr)
         return 130
-    except Exception as exc:
-        if progress is not None:
-            progress.finish(clear=True)
-        eprint(str(exc))
-        if "--debug-trace" in sys.argv:
-            traceback.print_exc()
+    except (OSError,ValueError,RuntimeError,TypeError,KeyError,OverflowError):
+        print("Operation failed: access, compatibility, scope or integrity check. "
+              "Check local paths, permissions, selected IDs, and verification status.",file=sys.stderr)
         return 1
+    return 1
