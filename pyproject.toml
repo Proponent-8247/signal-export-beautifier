@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signal-export-beautifier"
-version = "1.0.0.dev7"
+version = "1.0.0.dev8"
 description = "Local Signal Desktop export viewer and archival tools"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
@@ -12,9 +12,23 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
 
+[project.optional-dependencies]
+tui = [
+    "linkify-it-py==2.2.2",
+    "markdown-it-py==4.4.0",
+    "mdit-py-plugins==0.8.0",
+    "mdurl==0.1.2",
+    "platformdirs==4.16.0",
+    "pygments==2.21.0",
+    "rich==15.0.0",
+    "textual==8.2.8",
+    "typing-extensions==4.15.0",
+]
+
 
 [project.scripts]
 signal-export-beautifier = "signal_export_beautifier.cli:main"
+signal-export-beautifier-tui = "signal_export_beautifier.tui:main"
 
 [tool.setuptools]
 include-package-data = false

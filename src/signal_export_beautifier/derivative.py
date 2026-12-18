@@ -130,15 +130,19 @@ def _emit(stage, objects, projection, formats):
 
 
 def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
-                  formats=("html", "jsonl"), fault=None, expected_manifest_sha256=None):
+                  formats=("html", "jsonl"), fault=None, expected_manifest_sha256=None,
+                  original_source=None):
     """Stage and verify a new scoped directory. Existing targets are refused."""
     archive, destination = Path(archive), Path(destination)
     if not formats or any(f not in EXPORTERS for f in formats) or len(set(formats)) != len(formats):
         raise ValueError("choose supported unique exporter formats")
     formats = tuple(sorted(formats))
     fault = fault or (lambda _: None)
-    with open_archive(archive) as root, root.lock_file("LOCK"):
+    with ExitStack() as guards, open_archive(archive) as root, root.lock_file("LOCK"):
+        original=guards.enter_context(SecureRoot(Path(original_source))) if original_source is not None else None
         preflight_destination(root.root, destination)
+        if original is not None:
+            preflight_destination(original, destination)
         pointer = _pointer(root)
         require(pointer is not None, "archive has no published generation")
         require(expected_manifest_sha256 is None or pointer["manifest_sha256"] == expected_manifest_sha256,
@@ -163,6 +167,9 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
             fault("projection-planned")
             with SecureRoot(destination.parent) as parent:
                 require(root.root.identity not in parent.ancestors, "derivative overlaps source archive")
+                if original is not None:
+                    original.verify_root()
+                    require(original.identity not in parent.ancestors,"derivative overlaps original source")
                 if destination.name.casefold() in {name.casefold() for name in parent.listdir()}:
                     raise FileExistsError("derivative destination exists")
                 name = "pending-export-" + uuid4().hex
@@ -181,5 +188,7 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                         == private_key, "projection identity changed during export")
                 preflight_destination(root.root, destination)
                 fault("derivative-verified")
+                if original is not None:
+                    preflight_destination(original,destination)
                 publish_directory(parent, name, destination.name, identity)
                 return checked

@@ -1,4 +1,4 @@
-"""The active product has an exact, acyclic, standard-library-only module graph."""
+"""Exact module graph; only the optional terminal frontend imports optional libraries."""
 import ast
 import importlib
 from pathlib import Path
@@ -27,6 +27,7 @@ EXPECTED_MODULES=[
     "projection.py",
     "relationships.py",
     "securefs.py",
+    "tui.py",
     "verified_media.py",
     "verify_archive.py",
     "verify_derivative.py",
@@ -45,11 +46,12 @@ class PackageBoundaryTests(unittest.TestCase):
         modules={Path(p).stem for p in EXPECTED_MODULES}
         graph={module:set() for module in modules}
         for name in modules:
+            allowed=sys.stdlib_module_names|({"textual","rich"} if name=="tui" else set())
             source=ast.parse((ROOT/(name+".py")).read_text(encoding="utf-8"))
             for node in ast.walk(source):
                 if isinstance(node,ast.Import):
                     for item in node.names:
-                        self.assertIn(item.name.split(".")[0],sys.stdlib_module_names)
+                        self.assertIn(item.name.split(".")[0],allowed)
                 elif isinstance(node,ast.ImportFrom):
                     self.assertFalse(any(item.name=="*" for item in node.names))
                     if node.level:
@@ -57,7 +59,7 @@ class PackageBoundaryTests(unittest.TestCase):
                         self.assertIn(node.module,modules)
                         graph[name].add(node.module)
                     else:
-                        self.assertIn(node.module.split(".")[0],sys.stdlib_module_names)
+                        self.assertIn(node.module.split(".")[0],allowed)
         def visit(name, stack):
             self.assertNotIn(name,stack," -> ".join((*stack,name)))
             for dep in graph[name]:

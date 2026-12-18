@@ -6,16 +6,19 @@ A local, offline viewer and preservation tool for existing Signal Desktop export
 
 ## Installation
 
-CPython 3.11–3.14 on Linux or Windows. No third-party runtime packages or Node.js. The obsolete interactive dependency and legacy renderer are not included. Activate a virtual environment using your platform's normal procedure, then install from this checkout:
+CPython 3.11–3.14 on Linux or Windows. No third-party packages for the archival engine or noninteractive CLI, and no Node.js. The optional Textual builder replaces the legacy interactive prompts; the unsafe legacy renderer is not included. Initialize a fresh isolated environment from this checkout (includes the optional terminal builder by default):
 
 ```sh
-python -m venv .venv
-# Activate the environment before continuing.
-python -m pip install --require-hashes --only-binary=:all: -r requirements-build.lock
-python -m pip install --no-build-isolation --no-deps .
+python init_env.py
 ```
 
+On Linux, launch `.venv/bin/python -m signal_export_beautifier.tui`. On Windows, launch `.\.venv\Scripts\python.exe -m signal_export_beautifier.tui`. After activating the environment, the `signal-export-beautifier-tui` command is also available. Use `python init_env.py --cli-only` for a dependency-free runtime or `--env-dir NEW_DIRECTORY` for another fresh environment. Existing environments are never overwritten. The initializer installs the hash-locked build and optional UI wheels, installs the local package without dependency resolution, and runs pip check.
+
 Dependency installation may require network access; archive operations and viewing use local files. The source checkout also supports `python signal-export-beautifier.py`. Run `python -m signal_export_beautifier --help` and subcommand help for supported arguments.
+
+## Guided terminal builder
+
+Enter explicit, disjoint original export, private archive and new derivative paths under directories you control. Plan first (read-only), then select Build private archive to publish the reviewed inventory. Load conversations from a verified private generation and explicitly select the conversations to export. Include media, show owner and best-effort interpretation are opt-in; the default is strict, owner hidden and no media. Select HTML, JSONL or both. Export checks the loaded generation digest and guards the original source when its path is supplied. The interface stays responsive during operations, shows non-sensitive phase progress and refuses ordinary quit while an operation is active. Verification and recovery inspection are available; explicit promotion/quarantine and advanced redaction remain CLI operations. Display labels are local private information, not diagnostic logs. If opening an existing archive, leave the original path filled when available so export can check disjointness.
 
 ## Workflow
 
@@ -31,7 +34,7 @@ python -m signal_export_beautifier verify -i /path/to/new-view
 python -m signal_export_beautifier recover -i /path/to/private-archive
 ```
 
-The installed `signal-export-beautifier` command accepts the same subcommands. `--all-chats` explicitly selects all listed conversations; repeat `--chat` for a subset. Use `--expect-source-sha256` on build to pin the plan's source digest and `--expect-manifest-sha256` where supported to pin a previously recorded manifest hash.
+The installed `signal-export-beautifier` command accepts the same subcommands. `--all-chats` explicitly selects all listed conversations; repeat `--chat` for a subset. `list --labels` includes private display labels for local selection only. `export --original-source SOURCE` additionally guards the supplied original export directory against destination overlap. Use `--expect-source-sha256` on build to pin the plan's source digest and `--expect-manifest-sha256` where supported to pin a previously recorded manifest hash.
 
 The private archive contains immutable generations and exact source-byte objects, including raw data outside the selected conversation. A verified generation is published by replacing the CURRENT pointer only after its contents are checked. Earlier generations are retained. Recovery lists candidates; promotion is explicit and requires a pinned candidate manifest hash. To isolate an invalid non-current staging generation, use `recover -i ARCHIVE --quarantine-generation ID --expect-current-manifest-sha256 DIGEST` after checking the recovery listing and verifying CURRENT. This moves the candidate to an archive-owned quarantine name; it never deletes bytes or reclaims disk space. Valid, incomplete, unsupported and current generations are not eligible. Do not manually edit archive files.
 

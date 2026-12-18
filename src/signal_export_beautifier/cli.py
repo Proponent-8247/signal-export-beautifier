@@ -13,7 +13,7 @@ from .generation import (IncompleteArchive, build_archive, inspect_recovery, ope
                          promote_generation, quarantine_generation, verify_current, _pointer)
 from .manifest import read_canonical, require
 from .private_workspace import PrivateDirectory
-from .projection import IncompleteProjection, ProjectionPolicy
+from .projection import IncompleteProjection, ProjectionPolicy, _name
 from .relationships import RelationshipIndex
 from .securefs import SecureRoot, preflight_destination
 from .verify_archive import verify_projection_input
@@ -74,7 +74,7 @@ def _source_report(source, destination=None, *, full=False):
                 "interpretation_complete_before_media":counts.keys() <= {"interpreted","blank"}}
 
 
-def _archive_chats(path, *, expected=None):
+def _archive_chats(path, *, expected=None, labels=False):
     with open_archive(path) as root, root.lock_file("LOCK"):
         pointer = _pointer(root)
         require(pointer is not None, "no published generation")
@@ -84,6 +84,7 @@ def _archive_chats(path, *, expected=None):
         require(result.valid,"private archive failed verification")
         counts=Counter()
         chats={}
+        profiles={}
         with PrivateDirectory.open(generation) as private:
             with private.read_file("canonical.jsonl") as stream:
                 for record in read_canonical(stream):
@@ -93,10 +94,22 @@ def _archive_chats(path, *, expected=None):
                         key=record.payload.get("entity_id")
                         if key:
                             require(key not in chats,"ambiguous conversation identity")
-                            chats[key]=True
+                            chats[key]=record.payload.get("recipient_ref") if record.payload.get("recipient_status")=="resolved" else None
+                    elif labels and record.kind=="recipient" and record.disposition=="interpreted":
+                        key=record.payload.get("entity_id")
+                        if key:
+                            require(key not in profiles,"ambiguous recipient identity")
+                            profiles[key]=(record.payload.get("variant"),record.payload.get("profile"))
                     elif record.kind=="chatItem":
                         counts[record.payload.get("conversation_ref")]+=1
-        return result, [{"id":key,"message_count":counts[key]} for key in sorted(chats)]
+        entries=[]
+        for key in sorted(chats):
+            item={"id":key,"message_count":counts[key]}
+            if labels:
+                variant,profile=profiles.get(chats[key],(None,None))
+                item["label"]=_name(profile,variant,{},True)
+            entries.append(item)
+        return result,entries
 
 
 def _redactions(path):
@@ -133,8 +146,10 @@ def build_arg_parser():
     p.add_argument("--reuse-verified",action="store_true",help="Reuse an unchanged fully reverified generation")
     p=command("list","List stable private conversation IDs and counts")
     source(p);expected(p)
+    p.add_argument("--labels",action="store_true",help="Include private display labels in local output")
     p=command("export","Publish a new portable scoped derivative")
     source(p);output(p);best(p);expected(p)
+    p.add_argument("--original-source",type=_path,help="Optional original export directory to guard against destination overlap")
     p.add_argument("--progress",action="store_true",help="Emit non-sensitive phase progress to stderr")
     selection=p.add_mutually_exclusive_group(required=True)
     selection.add_argument("--chat",action="append",help="Stable ID from list; repeat to select multiple")
@@ -182,7 +197,7 @@ def main(argv=None):
             _print({"generation":generation,"status":result.status,"manifest_sha256":result.manifest_sha256})
             return EXIT[result.status]
         if args.command=="list":
-            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256)
+            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256,labels=args.labels)
             _print({"status":result.status,"manifest_sha256":result.manifest_sha256,
                     "verification_coverage":result.coverage,"conversations":chats})
             return EXIT[result.status]
@@ -194,7 +209,8 @@ def main(argv=None):
                                     best_effort=args.best_effort)
             formats=("html","jsonl") if args.format=="both" else (args.format,)
             return _status(export_bundle(args.input,args.output,policy,formats=formats,
-                                         expected_manifest_sha256=result.manifest_sha256, fault=_progress(args.progress)))
+                                         expected_manifest_sha256=result.manifest_sha256, fault=_progress(args.progress),
+                                         original_source=args.original_source))
         if args.command=="verify":
             with SecureRoot(args.input) as root:
                 private="FORMAT" in root.listdir()

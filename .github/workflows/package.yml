@@ -9,6 +9,9 @@ on:
       - 'README.md'
       - 'LICENSE'
       - 'requirements-build.lock'
+      - 'requirements-tui.lock'
+      - 'init_env.py'
+      - 'tests/tui/**'
       - 'tests/packaging/**'
       - 'tests/canonical/test_package_boundary.py'
       - 'tests/support/private-temp.ps1'
@@ -68,3 +71,14 @@ jobs:
           "$py" -m pip install --no-index --no-deps dist/*.whl
           "$py" -m pip check
           "$py" -I tests/packaging/installed_smoke.py
+      - name: Initialize optional terminal environment and test installed builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          python init_env.py --env-dir "$RUNNER_TEMP/seb-tui"
+          if [ "$RUNNER_OS" = Windows ]; then
+            py="$RUNNER_TEMP/seb-tui/Scripts/python.exe"
+          else
+            py="$RUNNER_TEMP/seb-tui/bin/python"
+          fi
+          "$py" -I -m unittest discover -s tests/tui -v

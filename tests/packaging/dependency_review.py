@@ -26,6 +26,14 @@ EXPECTED_LICENSES={
     "greenlet":{"MIT","MIT AND PSF-2.0","MIT AND Python-2.0","MIT OR PSF-2.0","MIT License","Python Software Foundation License"},
     "pyee":{"MIT","MIT License"},
     "typing-extensions":{"PSF-2.0","Python Software Foundation License","PSF License"},
+    "textual":{"MIT","MIT License"},
+    "rich":{"MIT","MIT License"},
+    "markdown-it-py":{"MIT","MIT License"},
+    "mdit-py-plugins":{"MIT","MIT License"},
+    "mdurl":{"MIT","MIT License"},
+    "linkify-it-py":{"MIT","MIT License"},
+    "platformdirs":{"MIT","MIT License"},
+    "pygments":{"BSD-2-Clause","BSD License"},
 }
 
 # Observed and reviewed on the exact hash-locked setuptools wheel. These
@@ -106,13 +114,21 @@ def main():
     output=Path(sys.argv[2])
     output.mkdir(exist_ok=True)
     locks={}
-    for scope,filename in (("build","requirements-build.lock"),("test","requirements-browser.lock")):
+    for scope,filename in (("build","requirements-build.lock"),("test","requirements-browser.lock"),("optional-ui","requirements-tui.lock")):
         for name,(version,hashes) in locked(ROOT/filename).items():
             if name in locks:
-                raise ValueError("dependency present in multiple scopes")
-            locks[name]=(version,hashes,scope)
-    if PYPROJECT["project"]["dependencies"] or PYPROJECT["project"].get("optional-dependencies"):
-        raise ValueError("runtime dependency policy changed")
+                previous,previous_hashes,previous_scope=locks[name]
+                if (version,hashes)!=(previous,previous_hashes):
+                    raise ValueError("conflicting dependency locks")
+                scope_value=previous_scope+","+scope
+            else:
+                scope_value=scope
+            locks[name]=(version,hashes,scope_value)
+    optional=PYPROJECT["project"].get("optional-dependencies",{})
+    tui_lock=locked(ROOT/"requirements-tui.lock")
+    if (PYPROJECT["project"]["dependencies"] or set(optional)!={"tui"} or
+            set(optional["tui"])!={f"{name}=={version}" for name,(version,_) in tui_lock.items()}):
+        raise ValueError("core/optional dependency policy changed")
     components=[]
     observed=set()
     review=[]
@@ -130,7 +146,7 @@ def main():
             review.append({"name":name,"licenses":licenses,"reason":"unreviewed-license-metadata"})
         components.append({"type":"library","bom-ref":f"pkg:pypi/{name}@{version}",
                            "name":name,"version":version,"purl":f"pkg:pypi/{name}@{version}",
-                           "scope":"excluded","hashes":[{"alg":"SHA-256","content":digest}],
+                           "scope":"optional" if "optional-ui" in scope else "excluded","hashes":[{"alg":"SHA-256","content":digest}],
                            "licenses":[{"license":{"name":v}} for v in licenses],
                            "properties":[{"name":"seb:dependency-role","value":scope},
                                          {"name":"seb:requires-dist","value":json.dumps(requirements)}]})
@@ -161,8 +177,8 @@ def main():
          "purl":f"pkg:pypi/signal-export-beautifier@{VERSION}",
          "licenses":[{"license":{"id":"MIT"}}]}
     bom={"bomFormat":"CycloneDX","specVersion":"1.6","version":1,
-         "metadata":{"component":app,"properties":[{"name":"seb:runtime-dependencies","value":"none"}]},
-         "components":components,"dependencies":[{"ref":app["bom-ref"],"dependsOn":[]}]+dependencies}
+         "metadata":{"component":app,"properties":[{"name":"seb:runtime-dependencies","value":"core:none; tui:optional"}]},
+         "components":components,"dependencies":[{"ref":app["bom-ref"],"dependsOn":sorted(c["bom-ref"] for c in components if c.get("scope")=="optional")}]+dependencies}
     (output/"sbom.cdx.json").write_text(json.dumps(bom,sort_keys=True,indent=2)+"\n",encoding="utf-8")
     print(json.dumps({"sbom":bom},sort_keys=True),flush=True)
     versions=sorted(queries)
@@ -177,10 +193,10 @@ def main():
             findings.append({"package":name,"version":version,"id":item["id"]})
     report={"queried_versions":[{"name":n,"version":v} for n,v in versions],
             "database":"OSV PyPI exact-version query","findings":findings,"license_review":review,
-            "scope":"locked Python build/test wheels and nested vendored distributions with metadata; runtime dependency set empty",
+            "scope":"locked Python build/test/optional UI wheels and nested vendored distributions with metadata; core runtime dependency set empty",
             "limitations":["Browser binaries and runner toolchain are external test infrastructure.",
                            "GitHub Actions pins are reviewed separately; this is not a source-code vulnerability scan.",
-                           "Metadata-based license review is confined to locked build/test infrastructure. LGPL autocommand is not distributed."]}
+                           "Metadata-based license review covers locked build/test and optional UI wheels. Dependencies are installed separately, not bundled in the product; LGPL autocommand is build-only."]}
     (output/"dependency-review.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n",encoding="utf-8")
     print(json.dumps({"dependency_review":report},sort_keys=True),flush=True)
     if findings or review:

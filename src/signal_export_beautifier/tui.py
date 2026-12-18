@@ -1,0 +1,258 @@
+"""Optional local Textual builder over the verified, noninteractive CLI."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+import unicodedata
+
+from .version import APP_VERSION
+
+PHASES={
+    "inventory-frozen","previous-verified","candidate-created","objects-copied",
+    "records-indexed","records-written","source-reconciled","manifest-written",
+    "candidate-verified","pointer-staged","source-verified","projection-planned",
+    "derivative-staged","derivative-verified","reused-verified",
+}
+
+
+def _local_label(value):
+    # Presentation only; preserve original label bytes in the private archive.
+    return "".join(c if c.isprintable() and unicodedata.category(c)!="Cf" else " "
+                   for c in str(value))[:120]
+
+
+def _path(value):
+    if not value.strip():
+        raise ValueError("Enter the required path.")
+    return str(Path(value).expanduser().absolute())
+
+
+async def run_cli(args, progress):
+    """Use the installed CLI, no shell, no raw output in terminal diagnostics."""
+    process=await asyncio.create_subprocess_exec(sys.executable,"-I","-m",
+        "signal_export_beautifier",*args,stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,
+        env={**os.environ,"PYTHONUTF8":"1"})
+
+    async def read_progress():
+        while line:=await process.stderr.readline():
+            text=line.decode("utf-8","replace").strip()
+            if text.startswith("Progress: ") and text[10:] in PHASES:
+                progress(text[10:])
+
+    try:
+        output,_=await asyncio.gather(process.stdout.read(),read_progress())
+        code=await process.wait()
+        return code,json.loads(output) if output.strip() else None
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            await process.wait()
+
+
+def create_app():
+    # Keep the CLI and all core imports usable without the optional packages.
+    from rich.text import Text
+    from textual.app import App, ComposeResult
+    from textual.containers import Horizontal, VerticalScroll
+    from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Select, SelectionList, Static
+
+    class Builder(App):
+        TITLE="Signal Export Beautifier"
+        SUB_TITLE=APP_VERSION
+        ENABLE_COMMAND_PALETTE=False
+        BINDINGS=[("ctrl+q","quit","Quit")]
+        CSS="""
+        Screen { layout: vertical; }
+        #form { height: 1fr; padding: 0 1; }
+        .buttons { height: auto; layout: horizontal; }
+        Button { margin-right: 1; min-width: 14; }
+        #chats { height: 9; border: solid $accent; }
+        #status { height: auto; min-height: 3; padding: 0 1; border-top: solid $accent; }
+        """
+        busy=False
+        plan=None
+        listing=None
+        last_export=None
+
+        def compose(self) -> ComposeResult:
+            yield Header()
+            with VerticalScroll(id="form"):
+                yield Label("1. Original export (required for build; keep filled when available)")
+                yield Input(placeholder="Existing original export directory",id="source")
+                yield Label("Private archive (never share)")
+                yield Input(placeholder="Private archive directory",id="archive")
+                yield Checkbox("Allow explicitly incomplete best-effort output",id="best")
+                with Horizontal(classes="buttons"):
+                    yield Button("Plan (read-only)",id="plan")
+                    yield Button("Build private archive",id="build",variant="primary")
+                    yield Button("Load conversations",id="list")
+                yield Label("2. Select conversations explicitly (labels are private)")
+                yield SelectionList(id="chats")
+                with Horizontal(classes="buttons"):
+                    yield Button("Select all",id="all")
+                    yield Button("Clear selection",id="none")
+                yield Label("3. New derivative destination (not the original or private archive)")
+                yield Input(placeholder="New output directory",id="view")
+                yield Checkbox("Include verified media (may identify people)",id="media")
+                yield Checkbox("Show owner label",id="owner")
+                yield Select([("HTML","html"),("JSONL","jsonl"),("HTML and JSONL","both")],
+                             value="html",allow_blank=False,id="format")
+                with Horizontal(classes="buttons"):
+                    yield Button("Export selected",id="export",variant="primary")
+                    yield Button("Verify archive",id="verify-archive")
+                    yield Button("Verify derivative",id="verify-view")
+                    yield Button("Inspect recovery",id="recover")
+            yield Static("Ready. Plan does not write; Build and Export require explicit actions.",id="status",markup=False)
+            yield Footer()
+
+        def status(self,message):
+            self.query_one("#status",Static).update(message)
+
+        def path(self,name):
+            return _path(self.query_one("#"+name,Input).value)
+
+        def checked(self,name):
+            return self.query_one("#"+name,Checkbox).value
+
+        def action_quit(self):
+            if self.busy:
+                self.status("An operation is running; ordinary quit is disabled until it finishes.")
+            else:
+                self.exit()
+
+        def on_button_pressed(self,event:Button.Pressed):
+            if self.busy:
+                return
+            action=event.button.id
+            chats=self.query_one("#chats",SelectionList)
+            if action=="all":
+                chats.select_all()
+                return
+            if action=="none":
+                chats.deselect_all()
+                return
+            try:
+                best=["--best-effort"] if self.checked("best") else []
+                archive=self.path("archive") if action!="verify-view" else None
+                if action in {"plan","build"}:
+                    source=self.path("source")
+                    paths=(source,archive)
+                    if action=="plan":
+                        self.plan=None
+                        args=["plan","-i",source,"-o",archive]
+                        state=paths
+                    else:
+                        if self.plan is None or self.plan[:2]!=paths:
+                            raise ValueError("Plan these exact source and archive paths first.")
+                        if self.plan[3] and not best:
+                            raise ValueError("Plan is incomplete; explicitly enable best effort or correct the source.")
+                        self.listing=None
+                        chats.clear_options()
+                        args=["build","-i",source,"-o",archive,"--expect-source-sha256",self.plan[2],"--progress",*best]
+                        state=paths
+                elif action=="list":
+                    self.listing=None
+                    chats.clear_options()
+                    args=["list","-i",archive,"--labels"]
+                    state=archive
+                elif action=="export":
+                    view=self.path("view")
+                    if self.listing is None or self.listing[0]!=archive:
+                        raise ValueError("Load conversations from this archive first.")
+                    if self.listing[2] and not best:
+                        raise ValueError("Archive is incomplete; explicit best effort is required.")
+                    if not chats.selected:
+                        raise ValueError("Select at least one conversation.")
+                    args=["export","-i",archive,"-o",view,"--expect-manifest-sha256",self.listing[1],
+                          "--format",str(self.query_one("#format",Select).value),"--progress",*best]
+                    for key in chats.selected:
+                        args.extend(["--chat",key])
+                    source=self.query_one("#source",Input).value
+                    if source.strip():
+                        args.extend(["--original-source",_path(source)])
+                    if self.checked("media"):
+                        args.append("--include-media")
+                    if self.checked("owner"):
+                        args.append("--show-owner")
+                    self.last_export=None
+                    state=view
+                elif action=="verify-archive":
+                    args=["verify","-i",archive]
+                    if self.listing and self.listing[0]==archive:
+                        args.extend(["--expect-manifest-sha256",self.listing[1]])
+                    state=None
+                elif action=="verify-view":
+                    view=self.path("view")
+                    args=["verify","-i",view]
+                    if self.last_export and self.last_export[0]==view:
+                        args.extend(["--expect-manifest-sha256",self.last_export[1]])
+                    state=None
+                elif action=="recover":
+                    args=["recover","-i",archive]
+                    state=None
+                else:
+                    return
+            except ValueError as error:
+                self.status(str(error))
+                return
+            self.busy=True
+            self.query_one("#form").disabled=True
+            self.status("Running "+action+" ...")
+            self.run_worker(self.perform(action,args,state),exclusive=True,exit_on_error=False)
+
+        async def perform(self,action,args,state):
+            try:
+                code,result=await run_cli(args,lambda phase:self.status("Progress: "+phase))
+                if code not in {0,3} or result is None:
+                    self.status("Operation refused or failed. Check paths, permissions, selection and integrity. Exit "+str(code)+".")
+                    return
+                if action=="plan":
+                    self.plan=(*state,result["source_sha256"],code==3)
+                    self.status(f'Plan ready: {result["files"]} files, {result["bytes"]} bytes. '
+                                +("Incomplete interpretation; best effort required." if code==3 else "No writes; review then Build."))
+                elif action=="list":
+                    self.listing=(state,result["manifest_sha256"],code==3)
+                    options=[(Text(f'{_local_label(item.get("label","Unknown"))} ({item["message_count"]} messages) '
+                                   f'[{_local_label(item["id"].rsplit(":",1)[-1])}]'),item["id"],False)
+                             for item in result["conversations"]]
+                    self.query_one("#chats",SelectionList).add_options(options)
+                    self.status(f"Loaded {len(options)} conversations. Select explicitly."
+                                +(" Archive is incomplete." if code==3 else ""))
+                elif action=="recover":
+                    candidates=result["candidates"]
+                    invalid=sum(row["status"]=="invalid" for row in candidates)
+                    self.status(f"Recovery inspection: {len(candidates)} candidates, {invalid} invalid. No changes made.")
+                else:
+                    if action=="export":
+                        self.last_export=(state,result["manifest_sha256"])
+                    if action=="build":
+                        self.plan=None
+                    self.status(("INCOMPLETE: " if code==3 else "Verified: ")+action+
+                                (". Load conversations next." if action=="build" else "."))
+            except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+                self.status("Operation failed. No raw diagnostics displayed; use the local CLI to inspect status.")
+            finally:
+                self.busy=False
+                self.query_one("#form").disabled=False
+
+    return Builder()
+
+
+def main():
+    try:
+        app=create_app()
+    except ModuleNotFoundError as error:
+        if error.name not in {"textual","rich"}:
+            raise
+        print("Optional terminal builder not installed. Run python init_env.py (without --cli-only) in a fresh environment.",file=sys.stderr)
+        return 2
+    app.run()
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

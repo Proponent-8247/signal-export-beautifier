@@ -28,10 +28,11 @@ from test_package_boundary import EXPECTED_MODULES, EXPECTED_RESOURCES
 
 PRODUCT = set(EXPECTED_MODULES+EXPECTED_RESOURCES)
 TOP = {"LICENSE","README.md","pyproject.toml","MANIFEST.in",
-       "signal-export-beautifier.py","requirements-build.lock"}
-EGG = {"PKG-INFO","SOURCES.txt","dependency_links.txt","entry_points.txt","top_level.txt"}
+       "signal-export-beautifier.py","requirements-build.lock","requirements-tui.lock","init_env.py"}
+EGG = {"PKG-INFO","SOURCES.txt","dependency_links.txt","entry_points.txt","top_level.txt","requires.txt"}
 DIST = {"METADATA","WHEEL","RECORD","entry_points.txt","top_level.txt","licenses/LICENSE"}
-VERSION = tomllib.loads((ROOT/"pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+PROJECT = tomllib.loads((ROOT/"pyproject.toml").read_text(encoding="utf-8"))["project"]
+VERSION = PROJECT["version"]
 EPOCH = int(os.environ["SOURCE_DATE_EPOCH"])
 
 
@@ -183,7 +184,10 @@ def inspect_wheel(path):
         require(archive.read(dist+"licenses/LICENSE")== (ROOT/"LICENSE").read_bytes(),"license mismatch")
         meta=BytesParser().parsebytes(archive.read(dist+"METADATA"))
         require(meta["Version"]==VERSION and meta["Name"]=="signal-export-beautifier","incorrect metadata")
-        require(not meta.get_all("Requires-Dist") and not meta.get_all("Provides-Extra"),"unexpected dependency")
+        require(meta.get_all("Provides-Extra")==["tui"],"unexpected optional dependency group")
+        expected={f'{v};extra=="tui"' for v in PROJECT["optional-dependencies"]["tui"]}
+        require({v.replace(" ","") for v in meta.get_all("Requires-Dist",[])}==expected,
+                "unexpected dependency or missing optional lock metadata")
         require(meta["License-Expression"]=="MIT","unexpected license")
         rows=list(csv.reader(io.StringIO(archive.read(dist+"RECORD").decode("utf-8"))))
         require(len(rows)==len(names) and {r[0] for r in rows}==set(names),"invalid RECORD inventory")
