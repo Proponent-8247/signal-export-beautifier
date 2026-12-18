@@ -20,8 +20,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git worktree add --detach candidate dfb40f6bd47dbb3b6ce9137101e34c243896d4ac
-          test "$(git -C candidate rev-parse HEAD)" = "dfb40f6bd47dbb3b6ce9137101e34c243896d4ac"
+          git worktree add --detach candidate 082e92b10a5a63a77a660f140e4ab952a5e45e95
+          test "$(git -C candidate rev-parse HEAD)" = "082e92b10a5a63a77a660f140e4ab952a5e45e95"
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.12'
