@@ -12,7 +12,7 @@ from .canonical import CanonicalReader, InventoryEntry
 from .inventory_media import InventoryMedia, attachments, object_signatures
 from .manifest import (FORMAT_BYTES, HEX32, InvalidArchive, digest_string, make_manifest,
                        parse_pointer, preservation_cache_key, require, wire)
-from .private_workspace import PrivateDirectory
+from .private_workspace import PrivateDirectory, publish_directory
 from .relationships import RelationshipIndex
 from .securefs import SecureRoot, preflight_destination
 from .verify_archive import Verification, verify_generation
@@ -225,6 +225,12 @@ def inspect_recovery(destination: Path):
         results = []
         with root.subdirectory("generations") as generations:
             for name in generations.root.listdir():
+                if name.startswith("quarantine-") and HEX32.fullmatch(name[11:]):
+                    with generations.subdirectory(name):
+                        pass
+                    results.append({"generation":name[11:],"status":"quarantined",
+                                    "manifest_sha256":None,"current":False})
+                    continue
                 require(HEX32.fullmatch(name), "unexpected generation name")
                 result = verify_generation(generations.path / name)
                 results.append({"generation": name, "status": result.status,
@@ -247,3 +253,29 @@ def promote_generation(destination: Path, generation: str, expected_sha256: str,
             raise IncompleteArchive("incomplete recovery candidate requires explicit best effort")
         _publish(root, generation, expected_sha256, _nothing)
         return result
+
+
+
+def quarantine_generation(destination: Path, generation: str, expected_current_sha256: str):
+    """Explicitly isolate an invalid, non-current staging generation.
+
+    Does not recursively delete anything, reclaim space, or adopt unknown
+    directories. Valid/incomplete/unsupported generations are retained in place.
+    """
+    require(isinstance(generation,str) and HEX32.fullmatch(generation)
+            and digest_string(expected_current_sha256), "valid pinned recovery selection required")
+    with open_archive(destination) as root, root.lock_file("LOCK"):
+        pointer = _verified_pointer(root)
+        require(pointer is not None and pointer["manifest_sha256"]==expected_current_sha256,
+                "verified current generation changed")
+        require(pointer["generation"]!=generation, "cannot quarantine current generation")
+        with root.subdirectory("generations") as generations:
+            with generations.subdirectory(generation) as candidate:
+                identity = candidate.root.identity
+                result = verify_generation(candidate.path)
+                require(result.status=="invalid", "only invalid candidates may be quarantined")
+            require(_pointer(root)==pointer, "current pointer changed")
+            name = "quarantine-"+generation
+            publish_directory(generations.root,generation,name,identity)
+        require(_pointer(root)==pointer, "current pointer changed")
+        return {"generation":generation,"status":"quarantined","removed_bytes":0}

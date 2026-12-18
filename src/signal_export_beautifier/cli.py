@@ -10,7 +10,7 @@ from .acquisition import snapshot
 from .canonical import CanonicalReader, canonical_json
 from .derivative import export_bundle
 from .generation import (IncompleteArchive, build_archive, inspect_recovery, open_archive,
-                         promote_generation, verify_current, _pointer)
+                         promote_generation, quarantine_generation, verify_current, _pointer)
 from .manifest import read_canonical, require
 from .private_workspace import PrivateDirectory
 from .projection import IncompleteProjection, ProjectionPolicy
@@ -142,7 +142,10 @@ def build_arg_parser():
     source(p);expected(p)
     p=command("recover","Inspect candidates or explicitly promote a pinned candidate")
     source(p);best(p)
-    p.add_argument("--generation",help="Generation ID to promote")
+    action=p.add_mutually_exclusive_group()
+    action.add_argument("--generation",help="Generation ID to promote")
+    action.add_argument("--quarantine-generation",help="Isolate invalid non-current staging; never delete bytes")
+    p.add_argument("--expect-current-manifest-sha256",help="Verified CURRENT digest required for quarantine")
     expected(p)
     return parser
 
@@ -187,6 +190,13 @@ def main(argv=None):
             verify=verify_current if private else verify_derivative
             return _status(verify(args.input,expected_sha256=args.expect_manifest_sha256))
         if args.command=="recover":
+            if args.quarantine_generation:
+                if not args.expect_current_manifest_sha256 or args.expect_manifest_sha256 or args.best_effort:
+                    parser.error("quarantine requires --expect-current-manifest-sha256 only")
+                _print(quarantine_generation(args.input,args.quarantine_generation,args.expect_current_manifest_sha256))
+                return 0
+            if args.expect_current_manifest_sha256:
+                parser.error("a current digest requires --quarantine-generation")
             if args.generation:
                 if not args.expect_manifest_sha256:
                     parser.error("--generation requires --expect-manifest-sha256")

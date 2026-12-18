@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from signal_export_beautifier.generation import (build_archive, inspect_recovery,
-    promote_generation, verify_current, IncompleteArchive)
+    promote_generation, quarantine_generation, verify_current, IncompleteArchive)
 from signal_export_beautifier.manifest import parse_manifest, parse_pointer, wire
 from signal_export_beautifier.verify_archive import verify_generation
 from signal_export_beautifier.private_workspace import PrivateDirectory
@@ -181,4 +181,30 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(before,inspect_recovery(self.destination))
         self.assertEqual(verify_current(self.destination).manifest_sha256,original.manifest_sha256)
         self.assertTrue((self.destination/"generations"/first).is_dir())
+        self.assertEqual(build_archive(self.source,self.destination)[1].status,"valid-complete")
+
+
+    def test_explicit_quarantine_is_non_destructive_and_pinned(self):
+        fixture(self.source)
+        original, result = build_archive(self.source,self.destination)
+        def fault(stage):
+            if stage=="candidate-created":
+                raise OSError("synthetic staging interruption")
+        with self.assertRaises(OSError):
+            build_archive(self.source,self.destination,fault=fault)
+        candidates=inspect_recovery(self.destination)
+        invalid=[c for c in candidates if c["status"]=="invalid"]
+        self.assertEqual(len(invalid),1)
+        identifier=invalid[0]["generation"]
+        with self.assertRaises(ValueError):
+            quarantine_generation(self.destination,identifier,"0"*64)
+        with self.assertRaises(ValueError):
+            quarantine_generation(self.destination,original,result.manifest_sha256)
+        output=quarantine_generation(self.destination,identifier,result.manifest_sha256)
+        self.assertEqual(output["removed_bytes"],0)
+        self.assertTrue((self.destination/"generations"/("quarantine-"+identifier)).is_dir())
+        self.assertFalse((self.destination/"generations"/identifier).exists())
+        self.assertEqual(verify_current(self.destination).manifest_sha256,result.manifest_sha256)
+        self.assertEqual(inspect_recovery(self.destination),inspect_recovery(self.destination))
+        self.assertIn("quarantined",{c["status"] for c in inspect_recovery(self.destination)})
         self.assertEqual(build_archive(self.source,self.destination)[1].status,"valid-complete")
