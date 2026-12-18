@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 
 from signal_export_beautifier.securefs import SecureRoot, UnsafePathError
@@ -78,4 +79,33 @@ class PrivateWorkspaceTests(unittest.TestCase):
                 publish_directory(parent, "stage", "existing", identity)
             publish_directory(parent, "stage", "published", identity)
             self.assertFalse((self.base / "stage").exists())
+            self.assertEqual((self.base / "published" / "record").read_bytes(), b"synthetic")
+
+    def test_mutable_parent_refuses_creation_and_publication(self):
+        with SecureRoot(self.base) as parent:
+            with PrivateDirectory.create(parent, "stage") as stage:
+                stage.write_bytes("record", b"synthetic")
+                identity = stage.root.identity
+            if os.name == "nt":
+                subprocess.run(["icacls", str(self.base), "/grant", "*S-1-1-0:(M)"],
+                               check=True, capture_output=True)
+            else:
+                self.base.chmod(0o777)
+            try:
+                with self.assertRaises(OSError):
+                    PrivateDirectory.create(parent, "forbidden")
+                with self.assertRaises(OSError):
+                    publish_directory(parent, "stage", "forbidden", identity)
+                self.assertFalse((self.base / "forbidden").exists())
+                self.assertEqual((self.base / "stage" / "record").read_bytes(), b"synthetic")
+            finally:
+                if os.name == "nt":
+                    subprocess.run(["icacls", str(self.base), "/remove:g", "*S-1-1-0"],
+                                   check=True, capture_output=True)
+                else:
+                    self.base.chmod(0o700)
+            with self.assertRaises(OSError):
+                publish_directory(parent, "stage", "wrong", (0, 0))
+            self.assertFalse((self.base / "wrong").exists())
+            publish_directory(parent, "stage", "published", identity)
             self.assertEqual((self.base / "published" / "record").read_bytes(), b"synthetic")

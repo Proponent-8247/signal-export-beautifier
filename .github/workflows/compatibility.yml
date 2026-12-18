@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/compatibility/**'
+      - 'tests/support/private-temp.ps1'
       - '.github/workflows/compatibility.yml'
   workflow_dispatch:
 permissions:
@@ -33,6 +34,10 @@ jobs:
             rust/message-backup/tests/res/canonical-backup.takeout-export.expected.jsonl
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: Prepare protected synthetic-data workspace
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/support/private-temp.ps1
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.12'

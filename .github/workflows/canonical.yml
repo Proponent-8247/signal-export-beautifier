@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/canonical/**'
+      - 'tests/support/private-temp.ps1'
       - '.github/workflows/canonical.yml'
   workflow_dispatch:
 permissions:
@@ -27,6 +28,10 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
+      - name: Prepare protected synthetic-data workspace
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/support/private-temp.ps1
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: ${{ matrix.python }}
