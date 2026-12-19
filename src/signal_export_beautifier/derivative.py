@@ -149,10 +149,10 @@ def _reject_source_ancestors(parent):
 
 def output_folder_role(root):
     # Markers classify a location conservatively; they do not establish integrity.
-    names=set(root.browse_names())
+    names={name.casefold() for name in root.browse_names()}
     if {"metadata.json","main.jsonl"}<=names:
         return "source"
-    if {"FORMAT","LOCK","generations"}<=names:
+    if {"format","lock","generations"}<=names:
         return "archive"
     if "manifest.json" in names and ("export.html" in names or {"view.json","messages.jsonl"}<=names):
         return "derivative"

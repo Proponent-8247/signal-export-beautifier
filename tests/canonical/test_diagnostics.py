@@ -140,6 +140,12 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertNotIn("PRIVATE_CANARY",recovered)
         self.assertIn("Verified raw preservation","\n".join(result_lines("build",3,{"status":"valid-incomplete"},"incomplete")))
 
+    def test_resolved_output_path_is_not_logged(self):
+        lines="\n".join(result_lines("export",0,{"status":"valid-complete","output_adjusted":True,
+                                             "output_path":"PRIVATE_PATH_CANARY"}))
+        self.assertIn("existing directory retained",lines)
+        self.assertNotIn("PRIVATE_PATH_CANARY",lines)
+
     def test_named_home_rejected_without_traceback_or_path(self):
         run=subprocess.run([sys.executable,"-m","signal_export_beautifier","inspect",
                             "-i","~SECRET_CANARY","-troubleshoot"],capture_output=True,text=True)

@@ -137,10 +137,11 @@ class MediaPreviewTests(unittest.TestCase):
         page.on("pageerror",lambda error:errors.append(str(error)))
         page.on("request",lambda request:requests.append(request.url))
         page.goto(url)
+        page.locator("#auto-media").uncheck()
         card=page.locator("article.message").first
         expect(card.locator("a[download]")).to_have_count(7,timeout=15000)
         expect(card.locator(".media-preview img,.media-preview audio,.media-preview video")).to_have_count(0)
-        self.assertFalse(any("/media/" in request for request in requests))
+        expect(page.locator(".auto-media img,.auto-media video,.auto-media audio")).to_have_count(0)
         for i in (4,5,6):
             expect(card.get_by_role("button",name=f"Preview Attachment {i}",exact=True)).to_have_count(0)
         def open_preview(i):
@@ -203,6 +204,7 @@ class MediaPreviewTests(unittest.TestCase):
         page.on("pageerror",lambda error:errors.append(str(error)))
         page.on("request",lambda request:requests.append(request.url))
         page.goto(url)
+        page.locator("#auto-media").uncheck()
         expect(page.locator("#messages article.message").first).to_be_visible(timeout=15000)
         page.locator("#query").fill("nonexistent gallery search")
         page.locator("#apply").click()
@@ -214,7 +216,7 @@ class MediaPreviewTests(unittest.TestCase):
         expect(cards).to_have_count(100)
         expect(cards.locator("a[download]")).to_have_count(100)
         expect(page.locator("#attachments img,#attachments video,#attachments audio")).to_have_count(0)
-        self.assertFalse(any("/media/" in request for request in requests))
+        expect(page.locator(".auto-media img,.auto-media video,.auto-media audio")).to_have_count(0)
         expect(page.locator("body")).not_to_contain_text("UNSELECTED_GALLERY_CANARY")
         cards.first.get_by_role("button",name="Preview Attachment 1",exact=True).click()
         expect(cards.first.locator("img")).to_have_js_property("naturalWidth",1,timeout=15000)
@@ -350,6 +352,46 @@ class MediaPreviewTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
+
+    def test_automatic_viewport_media_and_release(self):
+        context=self.browser.new_context(offline=True,viewport={"width":1280,"height":900})
+        self.addCleanup(context.close)
+        page=context.new_page()
+        errors=[]
+        requests=[]
+        page.on("pageerror",lambda error:errors.append(str(error)))
+        page.on("request",lambda request:requests.append(request.url))
+        url=(self.view/"export.html").as_uri()
+        page.goto(url)
+        expect(page.locator("#auto-media")).to_be_checked()
+        first=page.locator("#messages .auto-media[data-tag=img]").first
+        first.scroll_into_view_if_needed()
+        expect(first.locator("img")).to_have_js_property("naturalWidth",1,timeout=15000)
+        page.locator("#show-attachments").click()
+        expect(page.locator("#messages .auto-media")).to_have_count(0)
+        page.locator("#attachment-type").select_option("img")
+        page.locator("#attachment-page-size").select_option("500")
+        cards=page.locator("#attachments .attachment-card")
+        expect(cards).to_have_count(500,timeout=15000)
+        cards.first.scroll_into_view_if_needed()
+        expect(cards.first.locator(".auto-media img")).to_have_js_property("naturalWidth",1,timeout=15000)
+        self.assertLessEqual(page.locator(".auto-media img,.auto-media video,.auto-media audio").count(),12)
+        cards.nth(490).scroll_into_view_if_needed()
+        expect(cards.nth(490).locator(".auto-media img")).to_have_js_property("naturalWidth",1,timeout=15000)
+        expect(cards.first.locator(".auto-media img")).to_have_count(0,timeout=15000)
+        self.assertLessEqual(page.locator(".auto-media img,.auto-media video,.auto-media audio").count(),12)
+        page.locator("#auto-media").uncheck()
+        expect(page.locator(".auto-media img,.auto-media video,.auto-media audio")).to_have_count(0)
+        cards.nth(490).get_by_role("button",name="Preview Attachment 1",exact=True).click()
+        expect(cards.nth(490).locator(".media-preview img")).to_have_js_property("naturalWidth",1,timeout=15000)
+        page.locator("#auto-media").check()
+        page.locator("#show-files").click()
+        expect(page.locator("#attachments .attachment-card")).to_have_count(3,timeout=15000)
+        expect(page.locator(".auto-media img,.auto-media video,.auto-media audio,.media-preview img")).to_have_count(0)
+        expect(page.locator("#attachments iframe,#attachments object,#attachments embed,#attachments script")).to_have_count(0)
+        self.assertIsNone(page.evaluate("window.previewCanary ?? null"))
+        self.assertEqual(errors,[])
+        self.assertTrue(all(request.startswith(url.rsplit("/",1)[0]+"/") for request in requests),requests)
 
     def test_gallery_excluded_media(self):
         context=self.browser.new_context(offline=True)
