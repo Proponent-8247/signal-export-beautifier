@@ -70,7 +70,12 @@ def main():
     parser.add_argument("--launch",action="store_true",help="Initialize if needed, then start the terminal builder")
     parser.add_argument("--check",action="store_true",help="With --launch, validate the environment and print the builder version without opening the TUI")
     parser.add_argument("-troubleshoot","--troubleshoot",action="store_true",help="Show startup diagnostics and save a private builder diagnostic report")
+    parser.add_argument("-mt","--workers",type=int,metavar="N",
+                        help="With --launch, set maximum I/O workers, 1-256 (default 8)")
     args=parser.parse_args()
+    # Validate before installing anything; the installed builder repeats this range check.
+    if args.workers is not None and (not args.launch or not 1<=args.workers<=256):
+        parser.error("-mt/--workers requires --launch and an integer from 1 to 256")
     if args.launch and args.cli_only or args.check and not args.launch:
         parser.error("--launch requires the builder environment; --check requires --launch")
     if sys.implementation.name!="cpython" or sys.version_info[:2]<(3,11) or sys.platform not in {"linux","win32"}:
@@ -141,7 +146,10 @@ def main():
                 json.dump(config,stream,sort_keys=True)
         if args.launch:
             stage("launch-builder" if not args.check else "check-builder-version")
-            code=subprocess.call([str(python),"-I","-m","signal_export_beautifier.tui",
+            worker_args=["-mt",str(args.workers)] if args.workers is not None else []
+            if args.troubleshoot:
+                print("Diagnostic: configured-io-workers="+str(args.workers if args.workers is not None else 8),flush=True)
+            code=subprocess.call([str(python),"-I","-m","signal_export_beautifier.tui",*worker_args,
                                   *(["--version"] if args.check else ["--troubleshoot"] if args.troubleshoot else [])])
             if args.troubleshoot:
                 print("Diagnostic: builder-exit="+str(code),flush=True)

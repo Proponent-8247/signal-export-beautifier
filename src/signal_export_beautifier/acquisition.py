@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import islice
-import os
 from threading import Lock
 from typing import BinaryIO, Iterable, Iterator
 
@@ -19,9 +18,28 @@ class SourceInventory:
     sha256: str
 
 
+DEFAULT_WORKERS = 8
+MAX_WORKERS = 256
+
+
+def worker_count(multithreading=True):
+    """True selects the default, False serial I/O, an integer an explicit limit."""
+    if multithreading is True:
+        return DEFAULT_WORKERS
+    if multithreading is False:
+        return 1
+    if type(multithreading) is not int or not 1 <= multithreading <= MAX_WORKERS:
+        raise ValueError("worker count must be an integer from 1 to 256")
+    return multithreading
+
+
+def parse_workers(value):
+    return worker_count(int(value))
+
+
 def map_files(function, items, *, multithreading=True):
     """Ordered results, bounded pending work; join workers before handles close."""
-    workers=min(4,os.cpu_count() or 1) if multithreading else 1
+    workers=worker_count(multithreading)
     if workers==1:
         return [function(item) for item in items]
     items=iter(items)
@@ -109,7 +127,8 @@ def snapshot(root: SecureRoot, *, include_media: bool = True, activity=None, pha
         counter.finished()
         return InventoryEntry(name,size,digest)
 
-    entries=map_files(read,names,multithreading=multithreading and include_media)
+    workers=worker_count(multithreading)
+    entries=map_files(read,names,multithreading=workers if include_media else 1)
     counter.report(force=True)
     entries.sort(key=lambda entry: entry.name)
     if not {"metadata.json", "main.jsonl"}.issubset({entry.name for entry in entries}):

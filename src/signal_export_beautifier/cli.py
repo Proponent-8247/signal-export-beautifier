@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 from time import monotonic
 
-from .acquisition import snapshot
+from .acquisition import snapshot, DEFAULT_WORKERS, parse_workers, worker_count
 from .canonical import CanonicalReader, canonical_json
 from .derivative import export_bundle, preflight_new_destination
 from .diagnostics import failure_code
@@ -180,7 +180,9 @@ def build_arg_parser():
         p.add_argument("--no-interactive",action="store_true",help="All commands are noninteractive")
         p.add_argument("--progress",action="store_true",help="Emit non-sensitive phase progress to stderr")
         p.add_argument("--multithreading",action=argparse.BooleanOptionalAction,default=True,
-                       help="Parallel independent file hashing, copying and verification (default on; --no-multithreading for serial I/O)")
+                       help="Parallel independent file I/O (default on; --no-multithreading forces serial even with -mt)")
+        p.add_argument("-mt","--workers",type=parse_workers,default=DEFAULT_WORKERS,metavar="N",
+                       help="Maximum I/O workers, 1-256 (default 8; 1 is serial)")
         p.add_argument("-troubleshoot","--troubleshoot",action="store_true",help="Emit fixed, non-sensitive diagnostic categories to stderr")
         return p
     def source(p):
@@ -248,7 +250,7 @@ def main(argv=None):
     progress=_progress(args.progress)
     activity=_activity(args.progress)
     build_summary={}
-    io_options={"multithreading":args.multithreading,"activity":activity}
+    io_options={"multithreading":worker_count(args.workers if args.multithreading else False),"activity":activity}
     def diagnostic(code):
         if args.troubleshoot:
             print("Diagnostic: "+code,file=sys.stderr,flush=True)

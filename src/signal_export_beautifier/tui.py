@@ -13,6 +13,7 @@ from time import monotonic
 import unicodedata
 from uuid import uuid4
 
+from .acquisition import DEFAULT_WORKERS, parse_workers, worker_count
 from .canonical import SourceChangedError
 from .derivative import _reject_source_ancestors, preflight_new_destination
 from .diagnostics import FAILURES, PHASES, failure_code, parse_activity, activity_description, result_lines
@@ -165,7 +166,8 @@ async def run_cli(args, progress, selection=None):
         await process.wait()
 
 
-def create_app(trace=None, report_path=None, troubleshooting=False):
+def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFAULT_WORKERS):
+    workers=worker_count(workers)
     # Keep the CLI and all core imports usable without the optional packages.
     from rich.text import Text
     from textual.app import App, ComposeResult
@@ -472,8 +474,9 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                     yield Button("Inspect source (fast)",id="inspect")
                     yield Button("Check paths (read-only)",id="preflight")
                 yield Static("Inspect shows record counts and reasons without hashing media. Check paths tests the current workflow destination before processing.", classes="note", markup=False)
-                yield Checkbox("Multithreading (faster independent file I/O)",value=True,id="multithreading")
-                yield Static("On by default: up to four I/O workers. Turn off for serial processing or slower/shared disks.",classes="note",markup=False)
+                yield Checkbox(f"Multithreading (up to {workers} I/O workers)",value=workers>1,
+                               disabled=workers==1,id="multithreading")
+                yield Static("Default: 8. Launch with -mt N (1-256) to set the limit. Turn off for serial processing or slower/shared disks.",classes="note",markup=False)
                 yield Checkbox("Best effort: allow explicitly marked incomplete output",id="best")
                 yield Static("Leave off for strict completeness. Enable only after reviewing missing or unsupported records.", classes="note", markup=False)
                 with Vertical(id="quick-controls"):
@@ -623,10 +626,13 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
         async def execute_cli(self,args,selection=None):
             self.last_failure=None
             args=list(args)
-            if not self.checked("multithreading"):
+            enabled=self.checked("multithreading") and workers>1
+            args.extend(["-mt",str(workers)])
+            if not enabled:
                 args.append("--no-multithreading")
             trace("command="+args[0])
-            trace("multithreading="+("off" if "--no-multithreading" in args else "on"))
+            trace("multithreading="+("on" if enabled else "off"))
+            trace("io-workers="+str(workers if enabled else 1))
             self.progress("launch-command")
             code,result=await run_cli(args,self.progress,selection)
             trace("exit="+str(code))
@@ -977,6 +983,8 @@ def main():
     parser.add_argument('--version',action='version',version=APP_VERSION)
     parser.add_argument("-troubleshoot","--troubleshoot",action="store_true",
                         help="Save a private, non-sensitive diagnostic report in the local environment")
+    parser.add_argument("-mt","--workers",type=parse_workers,default=DEFAULT_WORKERS,metavar="N",
+                        help="Maximum I/O workers, 1-256 (default 8; 1 is serial)")
     args=parser.parse_args()
     report_path=None
     report_failed=False
@@ -1006,9 +1014,10 @@ def main():
                     report_failed=True
         if args.troubleshoot:
             trace("application="+APP_VERSION)
+            trace("configured-io-workers="+str(args.workers))
             trace(f"python={sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro} platform={sys.platform}")
         try:
-            app=create_app(trace=trace,report_path=report_path,troubleshooting=args.troubleshoot)
+            app=create_app(trace=trace,report_path=report_path,troubleshooting=args.troubleshoot,workers=args.workers)
         except ModuleNotFoundError as error:
             if error.name not in {"textual","rich"}:
                 raise

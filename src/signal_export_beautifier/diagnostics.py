@@ -64,6 +64,7 @@ FAILURES = {
     "browse-timeout": "Folder scan timed out. Cancel or retry when the outstanding OS read returns.",
     "browse-busy": "A previous folder read is still running. Use a manual path or retry when it returns.",
     "resource-busy": "A file or archive is locked or busy. Close other users of it and retry.",
+    "resource-exhausted": "The OS could not allocate file handles, memory or threads. Retry with a lower -mt count or serial I/O.",
     "cleanup-refused": "Working folder contains unexpected or nonprivate entries. Inspect it manually; no automatic removal.",
     "io-timeout": "A filesystem operation timed out. Check local storage.",
     "plan-required": "Plan the exact source and archive paths before building.",
@@ -105,6 +106,7 @@ _REASONS = {
     "destination parent ACL type unsupported": "destination-parent-permissions",
     "Quick export needs a new output folder.": "destination-exists",
     "previous picker read is still running": "browse-busy",
+    "can\'t start new thread": "resource-exhausted",
     "unexpected working archive entry": "cleanup-refused",
     "Plan these exact source and archive paths first.": "plan-required",
     "Select at least one conversation.": "selection-required",
@@ -126,6 +128,8 @@ def failure_code(error):
         winerror=getattr(error,"winerror",None)
         if error.errno in {errno.ENOSPC,getattr(errno,"EDQUOT",-1)} or winerror in {39,112}:
             return "disk-full"
+        if error.errno in {errno.EMFILE,errno.ENFILE,errno.ENOMEM} or winerror in {4,8,14,1450,1816}:
+            return "resource-exhausted"
         if error.errno in {errno.EBUSY,errno.EAGAIN} or winerror in {32,33}:
             return "resource-busy"
         if error.errno in {errno.EACCES,errno.EPERM} or winerror==5:
