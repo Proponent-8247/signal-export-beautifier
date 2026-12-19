@@ -132,7 +132,7 @@ def main():
             raise SystemExit("RSS budget exceeded")
         if args.browser:
             from browser_latency import measure
-            for result in measure(view,args.messages):
+            for result in measure(view,args.messages,args.media_bytes):
                 print(json.dumps({"browser_result":result},sort_keys=True),flush=True)
                 if not result["within_limits"]:
                     raise SystemExit("browser scale budget exceeded")

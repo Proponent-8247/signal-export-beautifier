@@ -21,7 +21,7 @@ def wait_rows(rows, count, first=None, timeout=15):
     raise AssertionError(f"Expected {count} rendered message rows and matching first body")
 
 
-def measure(view,count):
+def measure(view,count,media_bytes):
     if count<10000:
         raise ValueError("latency workload requires at least 10000 messages")
     with sync_playwright() as api:
@@ -57,9 +57,26 @@ def measure(view,count):
                         wait_rows(rows,100,expected)
                         page_times.append((time.perf_counter()-start)*1000)
                         max_rows=max(max_rows,page.locator("#messages article.message, #messages .revision").count())
+                    gallery_start=time.perf_counter()
+                    page.locator("#show-attachments").click()
+                    expected_attachments=math.ceil(media_bytes/(1024**3))
+                    cards=page.locator("#attachments .attachment-card")
+                    deadline=time.perf_counter()+15
+                    while time.perf_counter()<deadline:
+                        if (cards.count()==expected_attachments and
+                                f"{expected_attachments} matching attachments" in page.locator("#attachment-results").inner_text()):
+                            break
+                        time.sleep(.005)
+                    else:
+                        raise AssertionError("Gallery count did not match the scale fixture")
+                    gallery_ms=(time.perf_counter()-gallery_start)*1000
+                    gallery_rows=cards.count()
+                    if expected_attachments:
+                        cards.first.get_by_role("button",name="Jump to message").click()
+                        wait_rows(rows,100,"Synthetic record 000000000")
                     result={"engine":engine,"version":browser.version,"samples":len(search),
                             "startup_ms":startup,"search_p95_ms":p95(search),
                             "page_p95_ms":p95(page_times),"max_message_rows":max_rows,
-                            "page_errors":len(errors)}
-                    result["within_limits"]=result["search_p95_ms"]<=1000 and result["page_p95_ms"]<=500 and max_rows<=500 and not errors
+                            "page_errors":len(errors),"gallery_ms":gallery_ms,"gallery_rows":gallery_rows}
+                    result["within_limits"]=result["search_p95_ms"]<=1000 and result["page_p95_ms"]<=500 and max_rows<=500 and gallery_rows<=100 and not errors
                     yield result

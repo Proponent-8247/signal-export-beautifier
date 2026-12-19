@@ -200,6 +200,12 @@
     galleryReady=false;galleryGroups=[];galleryTotal=0;galleryPage=0;
     attachments.replaceChildren();galleryNav();
     el("attachment-results").textContent="Indexing scoped attachment references…";
+    try{setZone();el("zone").setCustomValidity("");}
+    catch(error){
+      el("zone").setCustomValidity("Use a valid IANA time zone");el("zone").reportValidity();
+      el("attachment-results").textContent="Choose a valid IANA time zone.";
+      return;
+    }
     const chat=el("conversation").value,kind=el("attachment-type").value;
     const groups=[];
     let total=0,processed=0,lastChunk=-1;
@@ -435,7 +441,7 @@
   });
   el("zone").addEventListener("change",()=>{
     if(activeView!=="attachments")return;
-    try{setZone();el("zone").setCustomValidity("");if(galleryReady)renderGallery();}
+    try{setZone();el("zone").setCustomValidity("");if(galleryReady)renderGallery();else scanGallery();}
     catch(error){el("zone").setCustomValidity("Use a valid IANA time zone");el("zone").reportValidity();}
   });
   el("attachment-notice").textContent=(view.header.media_included?

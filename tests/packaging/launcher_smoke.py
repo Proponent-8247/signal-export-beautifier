@@ -1,0 +1,75 @@
+"""Exercise actual platform launcher, repeat use and fail-closed environment guards."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import tomllib
+
+ROOT=Path(__file__).resolve().parents[2]
+VERSION=tomllib.loads((ROOT/"pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+
+
+def start(target):
+    prefix=["cmd.exe","/d","/c","start.cmd"] if os.name=="nt" else ["sh","start.sh"]
+    # Relative wrapper path is safe even if the checkout is under a directory with spaces.
+    return subprocess.run([*prefix,"--env-dir",str(target),"--check"],cwd=ROOT,
+                          capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=240)
+
+
+def require(result,success):
+    if (result.returncode==0)!=success:
+        raise AssertionError(result.stdout+"\n"+result.stderr)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target",type=Path)
+    parser.add_argument("--expect-refusal",action="store_true")
+    args=parser.parse_args()
+    target=args.target.resolve()
+    marker=target/".seb-environment.json"
+    if args.expect_refusal:
+        original=marker.read_bytes()
+        result=start(target)
+        require(result,False)
+        assert marker.read_bytes()==original
+        assert "no changes made" in result.stderr
+        print("CLI-only environment refused unchanged")
+        return
+    result=start(target)
+    require(result,True)
+    assert "Initializing local environment" in result.stdout
+    assert "v"+VERSION in result.stdout
+    original=marker.read_bytes()
+    result=start(target)
+    require(result,True)
+    assert "Using initialized local environment" in result.stdout
+    assert "Initializing local environment" not in result.stdout
+    assert "v"+VERSION in result.stdout
+    assert marker.read_bytes()==original
+    stale=json.loads(original)
+    stale["fingerprint"]="0"*64
+    altered=json.dumps(stale).encode("utf-8")
+    try:
+        marker.write_bytes(altered)
+        result=start(target)
+        require(result,False)
+        assert marker.read_bytes()==altered
+        assert "no changes made" in result.stderr
+    finally:
+        marker.write_bytes(original)
+    with tempfile.TemporaryDirectory(prefix="seb launcher ") as name:
+        unknown=Path(name)
+        sentinel=unknown/"keep.txt"
+        sentinel.write_bytes(b"do not replace")
+        result=start(unknown)
+        require(result,False)
+        assert set(p.name for p in unknown.iterdir())=={"keep.txt"}
+        assert sentinel.read_bytes()==b"do not replace"
+    print("Platform launcher first initialization, reuse, stale/unrecognized refusal passed")
+
+
+if __name__=="__main__":
+    main()

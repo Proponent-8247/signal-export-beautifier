@@ -74,12 +74,44 @@ class MediaPreviewTests(unittest.TestCase):
                  "standardMessage":{"text":{"body":"synthetic previews"},"attachments":pointers}}},
               {"chatItem":{"chatId":"2","authorId":"1","dateSent":"1700000000002","outgoing":{},
                  "standardMessage":{"text":{"body":"other message"}}}}]
+        # Attachment references in nested revisions, another selected conversation,
+        # and an unselected conversation in a later chunk. Repeated blobs remain
+        # distinct references but occupy a single stored object.
+        rows[-1]["chatItem"]["revisions"]=[{
+            "chatId":"2","authorId":"1","dateSent":"1699999999000","outgoing":{},
+            "standardMessage":{"text":{"body":"older revision"}},
+            "revisions":[{
+                "chatId":"2","authorId":"1","dateSent":"1699999998000","outgoing":{},
+                "standardMessage":{"text":{"body":"nested gallery revision"},
+                                   "attachments":[pointers[0]]*105}}]}]
+        for i in range(260):
+            rows.append({"chatItem":{"chatId":"2","authorId":"1","dateSent":str(1700000000003+i),
+                "outgoing":{},"standardMessage":{"text":{"body":f"gallery filler {i}"}}}})
+        private=b"UNSELECTED_GALLERY_CANARY"
+        digest=sha256(private).hexdigest()
+        hidden=source/"files"/digest[:2]
+        hidden.mkdir(parents=True,exist_ok=True)
+        (hidden/(digest+".bin")).write_bytes(private)
+        rows.extend([
+            {"recipient":{"id":"3","contact":{"profileGivenName":"Scoped Other"}}},
+            {"recipient":{"id":"4","contact":{"profileGivenName":"UNSELECTED_GALLERY_CANARY"}}},
+            {"chat":{"id":"3","recipientId":"3"}},
+            {"chat":{"id":"4","recipientId":"4"}},
+            {"chatItem":{"chatId":"3","authorId":"3","dateSent":"1700000001000","incoming":{},
+                "standardMessage":{"text":{"body":"second scoped conversation"},"attachments":[pointers[1]]}}},
+            {"chatItem":{"chatId":"4","authorId":"4","dateSent":"1700000001001","incoming":{},
+                "standardMessage":{"text":{"body":"UNSELECTED_GALLERY_CANARY"},"attachments":[
+                    {"pointer":{"locatorInfo":{"size":len(private),
+                        "plaintextHash":base64.b64encode(bytes.fromhex(digest)).decode()}}}]}}},
+        ])
         (source/"main.jsonl").write_bytes(b"".join(json.dumps(row,separators=(",",":")).encode()+b"\n" for row in rows))
         archive=base/"archive"
         _, result=build_archive(source,archive)
         cls.view=base/"view"
-        result=export_bundle(archive,cls.view,ProjectionPolicy(
-            (result.manifest["namespace"]+":conversation:2",),include_media=True))
+        selected=tuple(result.manifest["namespace"]+":conversation:"+v for v in ("2","3"))
+        cls.no_media=base/"without-media"
+        assert export_bundle(archive,cls.no_media,ProjectionPolicy(selected)).status=="valid-complete"
+        result=export_bundle(archive,cls.view,ProjectionPolicy(selected,include_media=True))
         if result.status!="valid-complete":
             raise AssertionError(result.status)
         if len(list((cls.view/"media").iterdir()))!=len(cls.payloads):
@@ -87,6 +119,8 @@ class MediaPreviewTests(unittest.TestCase):
         for data in cls.payloads:
             if (cls.view/"media"/(sha256(data).hexdigest()+".bin")).read_bytes()!=data:
                 raise AssertionError("Original attachment bytes changed")
+        assert not (cls.view/"media"/(digest+".bin")).exists()
+        assert not (cls.no_media/"media").exists()
         cls.api=sync_playwright().start()
         cls.addClassCleanup(cls.api.stop)
         engine=os.environ.get("SEB_BROWSER","chromium")
@@ -160,3 +194,98 @@ class MediaPreviewTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
+
+    def exercise_gallery(self,url,offline):
+        context=self.browser.new_context(offline=offline)
+        self.addCleanup(context.close)
+        page=context.new_page()
+        errors,requests=[],[]
+        page.on("pageerror",lambda error:errors.append(str(error)))
+        page.on("request",lambda request:requests.append(request.url))
+        page.goto(url)
+        expect(page.locator("#messages article.message").first).to_be_visible(timeout=15000)
+        page.locator("#query").fill("nonexistent gallery search")
+        page.locator("#apply").click()
+        expect(page.locator("#messages article.message")).to_have_count(0)
+        page.locator("#show-attachments").click()
+        cards=page.locator("#attachments .attachment-card")
+        expect(page.locator("#message-panel")).to_be_hidden()
+        expect(page.locator("#attachment-results")).to_contain_text("113 matching attachments",timeout=15000)
+        expect(cards).to_have_count(100)
+        expect(cards.locator("a[download]")).to_have_count(100)
+        expect(page.locator("#attachments img,#attachments video,#attachments audio")).to_have_count(0)
+        self.assertFalse(any("/media/" in request for request in requests))
+        expect(page.locator("body")).not_to_contain_text("UNSELECTED_GALLERY_CANARY")
+        cards.first.get_by_role("button",name="Preview Attachment 1",exact=True).click()
+        expect(cards.first.locator("img")).to_have_js_property("naturalWidth",1,timeout=15000)
+        cards.nth(1).get_by_role("button",name="Preview Attachment 2",exact=True).click()
+        expect(cards.first.locator("img")).to_have_count(0)
+        expect(cards.nth(1).locator("audio")).to_have_js_property("paused",True)
+        page.locator("#attachment-next").click()
+        expect(cards).to_have_count(13)
+        expect(page.locator("#attachments img,#attachments video,#attachments audio")).to_have_count(0)
+        expect(cards.last).to_contain_text("Scoped Other")
+        expect(cards.first).to_contain_text("From revision history")
+        cards.first.get_by_role("button",name="Jump to message").click()
+        expect(page.locator("#attachment-panel")).to_be_hidden()
+        expect(page.locator(".revision.highlight")).to_contain_text("nested gallery revision")
+        page.locator("#show-attachments").click()
+        expect(page.locator("#attachment-results")).to_contain_text("112 matching attachments")
+        page.locator("#conversation").select_option("")
+        expect(page.locator("#attachment-results")).to_contain_text("113 matching attachments")
+        for kind,count in (("img",107),("audio",2),("video",1),("file",3),("unavailable",0)):
+            page.locator("#attachment-type").select_option(kind)
+            expect(page.locator("#attachment-results")).to_contain_text(f"{count} matching attachments")
+            expect(cards).to_have_count(min(100,count))
+            if kind=="file":
+                expect(cards.locator("iframe,object,embed,img,script,audio,video")).to_have_count(0)
+                expect(cards.get_by_role("button",name="Preview",exact=False)).to_have_count(0)
+                with page.expect_download(timeout=15000) as captured:
+                    cards.first.locator("a[download]").click()
+                self.assertEqual(captured.value.path().read_bytes(),self.payloads[3])
+        page.locator("#attachment-type").select_option("")
+        expect(cards).to_have_count(100)
+        cards.first.get_by_role("button",name="Preview Attachment 1",exact=True).click()
+        expect(cards.first.locator("img")).to_have_js_property("naturalWidth",1,timeout=15000)
+        page.locator("#show-messages").click()
+        expect(page.locator("#attachments .attachment-card")).to_have_count(0)
+        expect(page.locator("#messages article.message")).to_have_count(100)
+        self.assertIsNone(page.evaluate("window.previewCanary ?? null"))
+        self.assertEqual(errors,[])
+        prefix=url.rsplit("/",1)[0]+"/"
+        self.assertTrue(all(request.startswith(prefix) for request in requests),requests)
+        context.close()
+
+    def test_gallery_file(self):
+        self.exercise_gallery((self.view/"export.html").as_uri(),True)
+
+    def test_gallery_localhost(self):
+        handler=functools.partial(SimpleHTTPRequestHandler,directory=str(self.view))
+        with ThreadingHTTPServer(("127.0.0.1",0),handler) as server:
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                self.exercise_gallery(f"http://127.0.0.1:{server.server_port}/export.html",False)
+            finally:
+                server.shutdown()
+                thread.join(timeout=5)
+
+    def test_gallery_excluded_media(self):
+        context=self.browser.new_context(offline=True)
+        self.addCleanup(context.close)
+        page=context.new_page()
+        page.goto((self.no_media/"export.html").as_uri())
+        page.locator("#show-attachments").click()
+        expect(page.locator("#attachment-notice")).to_contain_text("Media was not included")
+        expect(page.locator("#attachment-results")).to_contain_text("113 matching attachments")
+        cards=page.locator("#attachments .attachment-card")
+        expect(cards).to_have_count(100)
+        expect(cards.first).to_contain_text("not-requested")
+        expect(cards.locator("a[download]")).to_have_count(0)
+        expect(cards.get_by_role("button",name="Preview",exact=False)).to_have_count(0)
+        page.locator("#attachment-type").select_option("unavailable")
+        expect(page.locator("#attachment-results")).to_contain_text("113 matching attachments")
+        page.locator("#attachment-next").click()
+        expect(cards).to_have_count(13)
+        expect(cards.locator("a[download]")).to_have_count(0)
+        context.close()

@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python init_env.py --env-dir "$RUNNER_TEMP/seb-tui"
+          python tests/packaging/launcher_smoke.py "$RUNNER_TEMP/seb-tui"
           if [ "$RUNNER_OS" = Windows ]; then
             py="$RUNNER_TEMP/seb-tui/Scripts/python.exe"
           else
@@ -101,3 +101,4 @@ jobs:
             exit 1
           fi
           "$py" -I -m signal_export_beautifier --version
+          python tests/packaging/launcher_smoke.py "$RUNNER_TEMP/seb-cli-only" --expect-refusal
