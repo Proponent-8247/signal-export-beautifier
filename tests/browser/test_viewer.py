@@ -51,6 +51,8 @@ class OfflineViewerTests(unittest.TestCase):
                     "outgoing":{},"standardMessage":{"text":{"body":body}}}
             if i in (1,2,3):
                 record["dateSent"]=[old_stamp,*dst_stamps][i-1]
+            if i==0:
+                record["revisions"]=[revision(1609459200000,"different-day revision needle")]
             if i==10:
                 record["revisions"]=[{"chatId":"2","authorId":"1","dateSent":"1699999999000","outgoing":{},
                     "standardMessage":{"text":{"body":"old revision target"}}}]
@@ -142,7 +144,7 @@ class OfflineViewerTests(unittest.TestCase):
         expect(messages.first.locator(".body")).to_have_text("test 200")
         page.locator("#zone").fill("America/Boise")
         page.locator("#apply").click()
-        expect(messages.first.locator(".time")).to_contain_text("2023")
+        expect(messages.first.locator(".time")).to_contain_text("2021")
         page.locator("#from-date").fill("2024-01-01")
         page.locator("#apply").click()
         expect(messages).to_have_count(0)
@@ -190,13 +192,17 @@ class OfflineViewerTests(unittest.TestCase):
         expect(page.locator("#messages .revision")).to_have_count(51)
         expect(page.locator("#messages article.message, #messages .revision")).to_have_count(151)
         page.locator("#clear").click()
-        page.locator("#query").fill("old revision target")
+        page.locator("#query").fill("different-day revision needle")
         page.locator("#from-date").fill("2023-11-14")
         page.locator("#to-date").fill("2023-11-14")
         page.locator("#apply").click()
+        expect(messages).to_have_count(0)
+        page.locator("#from-date").fill("2020-12-31")
+        page.locator("#to-date").fill("2020-12-31")
+        page.locator("#apply").click()
         expect(messages).to_have_count(1)
         messages.first.get_by_role("button",name="Show matching revision",exact=False).click()
-        expect(page.locator(".revision.highlight")).to_contain_text("old revision target")
+        expect(page.locator(".revision.highlight")).to_contain_text("different-day revision needle")
         page.locator("#clear").click()
         page.locator("#from-date").fill("2021-12-31")
         page.locator("#to-date").fill("2021-12-31")
