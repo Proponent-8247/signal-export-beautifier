@@ -46,28 +46,34 @@ def iter_source_files(root: SecureRoot) -> Iterator[str]:
             yield name
 
 
-def snapshot(root: SecureRoot, *, include_media: bool = True, activity=None, phase="scan-source") -> SourceInventory:
+def snapshot(root: SecureRoot, *, include_media: bool = True, activity=None, phase="scan-source", expected=None) -> SourceInventory:
     # Inspection/no-media planning can use only the two source streams.
     # Private preservation must call this with include_media=True.
     names = iter_source_files(root) if include_media else iter(("metadata.json", "main.jsonl"))
     entries = []
     bytes_read = 0
+    total=sum(entry.length for entry in expected.files) if expected is not None else -1
+    file_total=len(expected.files) if expected is not None else -1
+
+    def report(force=False):
+        activity(phase, bytes_read, total if bytes_read<=total else -1,
+                 len(entries), file_total if len(entries)<=file_total else -1, force=force)
 
     def advance(count):
         nonlocal bytes_read
         bytes_read += count
-        activity(phase, bytes_read, -1, len(entries), -1)
+        report()
 
     if activity is not None:
-        activity(phase, 0, -1, 0, -1, force=True)
+        report(force=True)
     for name in names:
         with root.open_file(name) as stream:
             size, digest = stream_digest(stream, advance=advance if activity is not None else None)
         entries.append(InventoryEntry(name, size, digest))
         if activity is not None:
-            activity(phase, bytes_read, -1, len(entries), -1)
+            report()
     if activity is not None:
-        activity(phase, bytes_read, -1, len(entries), -1, force=True)
+        report(force=True)
     entries.sort(key=lambda entry: entry.name)
     if not {"metadata.json", "main.jsonl"}.issubset({entry.name for entry in entries}):
         raise ValueError("required source streams missing")
@@ -95,5 +101,5 @@ def copy_inventory_file(root: SecureRoot, entry: InventoryEntry, sink: BinaryIO,
 
 
 def verify_snapshot(root: SecureRoot, expected: SourceInventory, *, activity=None) -> None:
-    if snapshot(root, activity=activity, phase="recheck-source") != expected:
+    if snapshot(root, activity=activity, phase="recheck-source", expected=expected) != expected:
         raise SourceChangedError("source inventory changed")

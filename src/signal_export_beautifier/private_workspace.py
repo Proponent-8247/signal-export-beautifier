@@ -16,10 +16,11 @@ from .pathrules import UnsafePathError, portable_component
 from .securefs import SecureRoot
 
 
-def _private_stat(info, directory):
-    if (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077
-            or not (stat.S_ISDIR(info.st_mode) if directory else
-                    stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+def _private_stat(info, directory, *, restrictive=False):
+    if not (stat.S_ISDIR(info.st_mode) if directory else
+            stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
+        raise UnsafePathError("private entry type not assured")
+    if restrictive and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
         raise UnsafePathError("private ownership, type or permissions not assured")
 
 
@@ -39,15 +40,19 @@ def _check_destination_parent(parent):
     parent.verify_root()
     handle = _root_handle(parent)
     if sys.platform == "win32":
-        _native(parent).verify_parent(handle)
+        native=_native(parent)
+        native.verify_parent(handle)
+        native.check_writable_directory(handle)
     else:
         info = os.fstat(handle)
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
             raise UnsafePathError("destination parent writable by other principals")
+        if not os.access(parent.path, os.W_OK | os.X_OK, effective_ids=True):
+            raise PermissionError("destination directory not writable")
 
 
 class PrivateDirectory:
-    """A verified owner-only directory. Creation is exclusive; no adoption."""
+    """A verified directory. Existing permissions are retained; new entries are private."""
 
     def __init__(self, root: SecureRoot):
         self.root = root
@@ -71,7 +76,7 @@ class PrivateDirectory:
         else:
             os.mkdir(name, 0o700, dir_fd=parent_handle)
             with parent._open((name,), True) as handle:
-                _private_stat(os.fstat(handle.fd), True)
+                _private_stat(os.fstat(handle.fd), True, restrictive=True)
                 identity = handle.identity
         root = SecureRoot(parent.path / name)
         if root.identity != identity:
@@ -126,11 +131,11 @@ class PrivateDirectory:
             result.close()
             raise
 
-    def _verify_stream(self, stream):
+    def _verify_stream(self, stream, *, restrictive=False):
         if sys.platform == "win32":
-            return _native(self.root).verify_stream(stream)
+            return _native(self.root).verify_stream(stream, restrictive=restrictive)
         info = os.fstat(stream.fileno())
-        _private_stat(info, False)
+        _private_stat(info, False, restrictive=restrictive)
         return info.st_dev, info.st_ino
 
     @contextmanager
@@ -145,11 +150,11 @@ class PrivateDirectory:
                          os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=handle)
             stream = os.fdopen(fd, "r+b")
         with stream:
-            identity = self._verify_stream(stream)
+            identity = self._verify_stream(stream, restrictive=True)
             yield stream
             stream.flush()
             os.fsync(stream.fileno())
-            if self._verify_stream(stream) != identity:
+            if self._verify_stream(stream, restrictive=True) != identity:
                 raise UnsafePathError("private file identity changed")
             self.verify()
         with self.root._open((name,), False) as current:
@@ -209,6 +214,7 @@ class PrivateDirectory:
 
     def rename_file(self, old: str, new: str, *, replace=False):
         self.verify()
+        _check_destination_parent(self.root)
         portable_component(old)
         portable_component(new)
         if old.casefold() == new.casefold():
@@ -292,6 +298,10 @@ class SessionArchive:
             _check_destination_parent(parent)
             with PrivateDirectory.open(self.path) as workspace:
                 root = workspace.root
+                if sys.platform == "win32":
+                    _native(root).verify_private(_root_handle(root), True)
+                else:
+                    _private_stat(os.fstat(_root_handle(root)), True, restrictive=True)
                 if root.identity != self.identity or set(root.listdir()) - {"archive"}:
                     raise UnsafePathError("working directory changed")
                 # Refuse unexpected source roots, links, mount crossings and
@@ -313,9 +323,9 @@ class SessionArchive:
                             if child.identity==self.source_identity:
                                 raise UnsafePathError("working directory contains original source")
                             if sys.platform=="win32":
-                                _native(root).verify(child.handle,is_dir)
+                                _native(root).verify_private(child.handle,is_dir)
                             else:
-                                _private_stat(os.fstat(child.fd),is_dir)
+                                _private_stat(os.fstat(child.fd),is_dir,restrictive=True)
                         if is_dir:
                             stack.append(relative)
                 root.verify_root()

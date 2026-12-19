@@ -12,7 +12,7 @@ from .canonical import CanonicalReader, InventoryEntry
 from .inventory_media import InventoryMedia, attachments, object_signatures
 from .manifest import (FORMAT_BYTES, HEX32, InvalidArchive, digest_string, make_manifest,
                        parse_pointer, preservation_cache_key, require, wire)
-from .private_workspace import PrivateDirectory, publish_directory
+from .private_workspace import PrivateDirectory, publish_directory, _check_destination_parent
 from .relationships import RelationshipIndex
 from .securefs import SecureRoot, preflight_destination
 from .verify_archive import Verification, verify_generation
@@ -44,13 +44,30 @@ def _pointer(root):
 
 
 def _check_layout(root):
-    require(_read(root, "FORMAT") == FORMAT_BYTES, "not a private v1 archive root")
     names = set(root.root.listdir())
-    require({"FORMAT", "LOCK", "generations"} <= names, "incomplete archive initialization")
+    require({"FORMAT", "LOCK", "generations"} <= names, "invalid archive directory layout")
+    require(_read(root, "FORMAT") == FORMAT_BYTES, "not a private v1 archive root")
     for name in names - {"FORMAT", "LOCK", "generations", "CURRENT"}:
         require(name.startswith("pending-") and HEX32.fullmatch(name[8:]), "unexpected archive-root entry")
     with root.subdirectory("generations"):
         pass
+
+
+def preflight_archive_destination(source, destination):
+    """Read-only preflight; actual creation and publication repeat checks."""
+    preflight_destination(source,destination)
+    with SecureRoot(destination.parent) as parent:
+        _check_destination_parent(parent)
+        try:
+            with PrivateDirectory.open(destination) as root:
+                _check_destination_parent(root.root)
+                if root.root.listdir():
+                    _check_layout(root)
+                    _pointer(root)
+        except FileNotFoundError:
+            # Missing leaf is permitted, but not a missing entry in an existing archive.
+            if destination.name.casefold() in {name.casefold() for name in parent.listdir()}:
+                raise InvalidArchive("invalid archive directory layout") from None
 
 
 @contextmanager
@@ -64,15 +81,16 @@ def open_archive(destination: Path, *, create=False, parent: SecureRoot | None =
         if not create:
             raise
         root = PrivateDirectory.create(parent, destination.name)
-        try:
-            root.write_bytes("LOCK", b"0")
-            with root.subdirectory("generations", create=True):
-                pass
-            root.write_bytes("FORMAT", FORMAT_BYTES)
-        except BaseException:
-            root.close()
-            raise
     with root:
+        if create:
+            _check_destination_parent(parent)
+            _check_destination_parent(root.root)
+            if not root.root.listdir():
+                # Explicitly selected empty folder; exclusive entries, no ACL changes.
+                root.write_bytes("LOCK", b"0")
+                with root.subdirectory("generations", create=True):
+                    pass
+                root.write_bytes("FORMAT", FORMAT_BYTES)
         _check_layout(root)
         yield root
 
@@ -98,7 +116,7 @@ def _publish(root, generation, digest, fault):
     return pointer
 
 
-def _emit_generation(source, inventory, generation, fault, activity=None):
+def _emit_generation(source, inventory, generation, fault, activity=None, summary=None):
     by_name = {e.name: e for e in inventory.files}
     unique = {}
     for entry in inventory.files:
@@ -134,7 +152,7 @@ def _emit_generation(source, inventory, generation, fault, activity=None):
             index = RelationshipIndex.build(reader.namespace, reader.records())
             namespace = reader.namespace
         fault("records-indexed")
-        record_counts, media_counts = Counter(), Counter()
+        record_counts, media_counts, reasons = Counter(), Counter(), Counter()
         with objects.read_file(metadata) as m, objects.read_file(main) as n, \
                 generation.create_file("canonical.jsonl") as records, \
                 generation.create_file("media.jsonl") as media:
@@ -143,6 +161,8 @@ def _emit_generation(source, inventory, generation, fault, activity=None):
                 resolved = index.resolve(record)
                 _write(records, wire(resolved))
                 record_counts[resolved.disposition] += 1
+                if resolved.disposition not in {"interpreted","blank"}:
+                    reasons.update(resolved.diagnostics or ("unclassified-incomplete",))
                 for attachment in attachments(resolved):
                     result = media_index.resolve(attachment)
                     _write(media, wire(result))
@@ -152,17 +172,17 @@ def _emit_generation(source, inventory, generation, fault, activity=None):
                 length, digest = stream_digest(stream)
             files.append(InventoryEntry(name, length, digest))
     fault("records-written")
-    verify_snapshot(source, inventory, activity=activity)
-    fault("source-reconciled")
     manifest = make_manifest(inventory, namespace, files, record_counts, media_counts)
     raw = wire(manifest)
     generation.write_bytes("manifest.json", raw)
     fault("manifest-written")
+    if summary is not None:
+        summary.update(dispositions=dict(record_counts), incomplete_reasons=dict(reasons), media_statuses=dict(media_counts))
     return sha256(raw).hexdigest()
 
 
 def build_archive(source_path: Path, destination: Path, *, best_effort=False, fault=None,
-                  expected_source_sha256=None, reuse_verified=False, activity=None):
+                  expected_source_sha256=None, reuse_verified=False, activity=None, summary=None):
     """Build and verify a new generation; never modify previous generations.
 
     The fault hook is an internal test seam. Any prepublication exception
@@ -171,7 +191,8 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
     fault = fault or _nothing
     source_path, destination = Path(source_path), Path(destination)
     with SecureRoot(source_path) as source:
-        preflight_destination(source, destination)
+        fault("preflight-destination")
+        preflight_archive_destination(source, destination)
         inventory = snapshot(source, activity=activity)
         require(expected_source_sha256 is None or expected_source_sha256 == inventory.sha256,
                 "planned source inventory changed")
@@ -189,6 +210,8 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                         require(current.valid, "current generation is invalid")
                     fault("previous-verified")
                     if reuse_verified and previous is not None and current.manifest["cache_key"] == preservation_cache_key(inventory.sha256):
+                        if summary is not None:
+                            summary.update(dispositions=current.manifest["dispositions"],media_statuses=current.manifest["media_statuses"])
                         if current.status != "valid-complete" and not best_effort:
                             raise IncompleteArchive("strict reuse refused incomplete interpretation")
                         verify_snapshot(source, inventory, activity=activity)
@@ -200,14 +223,15 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                     with root.subdirectory("generations") as generations, \
                             generations.subdirectory(generation_id, create=True) as generation:
                         fault("candidate-created")
-                        digest = _emit_generation(source, inventory, generation, fault, activity)
+                        digest = _emit_generation(source, inventory, generation, fault, activity, summary)
                         path = generation.path
                     result = verify_generation(path, expected_sha256=digest)
                     require(result.valid, "candidate failed integrity verification")
-                    if result.status != "valid-complete" and not best_effort:
-                        raise IncompleteArchive("strict publication refused incomplete interpretation")
                     fault("candidate-verified")
                     verify_snapshot(source, inventory, activity=activity)
+                    fault("source-reconciled")
+                    if result.status != "valid-complete" and not best_effort:
+                        raise IncompleteArchive("strict publication refused incomplete interpretation")
                     preflight_destination(source, destination)
                     root.verify()
                     _publish(root, generation_id, digest, fault)

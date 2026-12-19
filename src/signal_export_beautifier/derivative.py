@@ -11,7 +11,7 @@ from .canonical import ADAPTER_ID, SCHEMA_VERSION
 from .generation import open_archive, _pointer
 from .manifest import (InvalidArchive, digest_string, read_canonical, read_rows, require, wire)
 from .version import APP_VERSION
-from .private_workspace import PrivateDirectory, publish_directory
+from .private_workspace import PrivateDirectory, publish_directory, _check_destination_parent
 from .projection import POLICY_VERSION, VIEW_SCHEMA, Projection, ProjectionPolicy
 from .securefs import SecureRoot, preflight_destination
 from .verify_archive import verify_projection_input
@@ -143,6 +143,15 @@ def _reject_source_ancestors(parent):
     parent.verify_root()
 
 
+def preflight_new_destination(source, destination):
+    preflight_destination(source,destination)
+    with SecureRoot(destination.parent) as parent:
+        _reject_source_ancestors(parent)
+        _check_destination_parent(parent)
+        if destination.name.casefold() in {name.casefold() for name in parent.listdir()}:
+            raise FileExistsError("derivative destination exists")
+
+
 def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                   formats=("html", "jsonl"), fault=None, expected_manifest_sha256=None,
                   original_source=None, detached_source=False):
@@ -156,13 +165,12 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
     fault = fault or (lambda _: None)
     with ExitStack() as guards, open_archive(archive) as root, root.lock_file("LOCK"):
         original=guards.enter_context(SecureRoot(Path(original_source))) if original_source is not None else None
-        preflight_destination(root.root, destination)
+        fault("preflight-destination")
+        preflight_new_destination(root.root, destination)
         if original is not None:
             require(original.entry_type("metadata.json")=="file" and original.entry_type("main.jsonl")=="file",
                     "original source streams required")
             preflight_destination(original, destination)
-        with SecureRoot(destination.parent) as parent:
-            _reject_source_ancestors(parent)
         pointer = _pointer(root)
         require(pointer is not None, "archive has no published generation")
         require(expected_manifest_sha256 is None or pointer["manifest_sha256"] == expected_manifest_sha256,

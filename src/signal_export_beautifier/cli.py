@@ -10,10 +10,10 @@ from time import monotonic
 
 from .acquisition import snapshot
 from .canonical import CanonicalReader, canonical_json
-from .derivative import export_bundle
+from .derivative import export_bundle, preflight_new_destination
 from .diagnostics import failure_code
 from .generation import (IncompleteArchive, build_archive, inspect_recovery, open_archive,
-                         promote_generation, quarantine_generation, verify_current, _pointer)
+                         promote_generation, quarantine_generation, verify_current, _pointer, preflight_archive_destination)
 from .manifest import read_canonical, require
 from .private_workspace import PrivateDirectory
 from .projection import IncompleteProjection, ProjectionPolicy, _name, call_link_conversation
@@ -79,7 +79,8 @@ def _status(result, diagnostic=lambda _: None):
 def _source_report(source, destination=None, *, full=False, progress=lambda _: None, activity=None):
     with SecureRoot(source) as root:
         if destination is not None:
-            preflight_destination(root, destination)
+            progress("preflight-destination")
+            preflight_archive_destination(root, destination)
         progress("scan-source")
         inv = snapshot(root, include_media=full, activity=activity)
         progress("index-source")
@@ -87,7 +88,7 @@ def _source_report(source, destination=None, *, full=False, progress=lambda _: N
             reader = CanonicalReader(metadata, main)
             index = RelationshipIndex.build(reader.namespace, reader.records())
             namespace = reader.namespace
-        counts = Counter()
+        counts, reasons = Counter(), Counter()
         chats = []
         with root.open_file("metadata.json") as metadata, root.open_file("main.jsonl") as main:
             reader = CanonicalReader(metadata, main)
@@ -95,14 +96,17 @@ def _source_report(source, destination=None, *, full=False, progress=lambda _: N
             for record in reader.records():
                 item = index.resolve(record)
                 counts[item.disposition] += 1
+                if item.disposition not in {"interpreted","blank"}:
+                    reasons.update(item.diagnostics or ("unclassified-incomplete",))
                 if item.kind == "chat" and item.payload and item.payload.get("entity_id"):
                     chats.append(item.payload["entity_id"])
         progress("recheck-source")
-        require(snapshot(root, include_media=full, activity=activity, phase="recheck-source") == inv, "source changed during inspection")
+        require(snapshot(root, include_media=full, activity=activity, phase="recheck-source", expected=inv) == inv, "source changed during inspection")
         return {"status":"planned" if destination else "inspected",
                 "source_sha256":inv.sha256,"full_source_inventory":full,
                 "files":len(inv.files),"bytes":sum(e.length for e in inv.files),
-                "namespace":namespace,"dispositions":dict(counts),
+                "namespace":namespace,"dispositions":dict(counts),"incomplete_reasons":dict(reasons),
+                "incomplete_records":sum(v for k,v in counts.items() if k not in {"interpreted","blank"}),
                 "conversation_ids":sorted(set(chats)),
                 "interpretation_complete_before_media":counts.keys() <= {"interpreted","blank"}}
 
@@ -120,12 +124,14 @@ def _archive_chats(path, *, expected=None, labels=False, progress=lambda _: None
             raise UnsupportedArchive("unsupported archive contract")
         require(result.valid,"private archive failed verification")
         progress("read-conversations")
-        counts=Counter()
+        counts,reasons=Counter(),Counter()
         chats={}
         profiles={}
         with PrivateDirectory.open(generation) as private:
             with private.read_file("canonical.jsonl") as stream:
                 for record in read_canonical(stream):
+                    if record.disposition not in {"interpreted","blank"}:
+                        reasons.update(record.diagnostics or ("unclassified-incomplete",))
                     if not record.payload:
                         continue
                     if record.kind=="chat":
@@ -154,7 +160,7 @@ def _archive_chats(path, *, expected=None, labels=False, progress=lambda _: None
                 variant,profile=profiles.get(chats[key],(None,None))
                 item["label"]=_name(profile,variant,{},True)
             entries.append(item)
-        return result,entries
+        return result,entries,dict(reasons)
 
 
 def _redactions(path):
@@ -186,6 +192,9 @@ def build_arg_parser():
     source(p)
     p=command("plan","Freeze full source inventory and check destination without writing")
     source(p);output(p)
+    p=command("preflight","Check destination paths and directory layout without hashing or writing")
+    source(p);output(p)
+    p.add_argument("--archive",action="store_true",help="Check an archive destination instead of a new derivative")
     p=command("build","Publish a private generation, preserving all raw source bytes")
     source(p);output(p);best(p)
     p.add_argument("--expect-source-sha256",help="Require the full source digest from plan before writing")
@@ -235,10 +244,23 @@ def main(argv=None):
     args=parser.parse_args(argv)
     progress=_progress(args.progress)
     activity=_activity(args.progress)
+    build_summary={}
     def diagnostic(code):
         if args.troubleshoot:
             print("Diagnostic: "+code,file=sys.stderr,flush=True)
     try:
+        if args.command not in {"inspect"}:
+            print("Notice: existing filesystem permissions are retained; keep sensitive data in a trusted location.",file=sys.stderr)
+        if args.command=="preflight":
+            progress("preflight-destination")
+            with SecureRoot(args.input) as root:
+                require(root.entry_type("metadata.json")=="file" and root.entry_type("main.jsonl")=="file","required source streams missing")
+                if args.archive:
+                    preflight_archive_destination(root,args.output)
+                else:
+                    preflight_new_destination(root,args.output)
+            _print({"status":"preflight-passed"})
+            return 0
         if args.command in {"inspect","plan"}:
             report=_source_report(args.input,getattr(args,"output",None),full=args.command=="plan",progress=progress,activity=activity)
             _print(report)
@@ -246,23 +268,30 @@ def main(argv=None):
                 diagnostic("incomplete")
             return 0 if report["interpretation_complete_before_media"] else 3
         if args.command=="build":
-            progress("scan-source")
             generation,result=build_archive(args.input,args.output,best_effort=args.best_effort,
                                             expected_source_sha256=args.expect_source_sha256, reuse_verified=args.reuse_verified,
-                                            fault=progress,activity=activity)
-            _print({"generation":generation,"status":result.status,"manifest_sha256":result.manifest_sha256})
+                                            fault=progress,activity=activity,summary=build_summary)
+            _print({"generation":generation,"status":result.status,"manifest_sha256":result.manifest_sha256,**build_summary})
             if result.status=="valid-incomplete":
                 diagnostic("incomplete")
             return EXIT[result.status]
         if args.command=="list":
-            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256,labels=args.labels,progress=progress)
+            result,chats,reasons=_archive_chats(args.input,expected=args.expect_manifest_sha256,labels=args.labels,progress=progress)
             _print({"status":result.status,"manifest_sha256":result.manifest_sha256,
-                    "verification_coverage":result.coverage,"conversations":chats})
+                    "verification_coverage":result.coverage,"conversations":chats,
+                    "dispositions":result.manifest["dispositions"],"incomplete_reasons":reasons,
+                    "media_statuses":result.manifest["media_statuses"]})
             if result.status=="valid-incomplete":
                 diagnostic("incomplete")
             return EXIT[result.status]
         if args.command=="export":
-            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256,progress=progress)
+            progress("preflight-destination")
+            with SecureRoot(args.input) as root:
+                preflight_new_destination(root,args.output)
+            if args.original_source is not None:
+                with SecureRoot(args.original_source) as original:
+                    preflight_destination(original,args.output)
+            result,chats,_=_archive_chats(args.input,expected=args.expect_manifest_sha256,progress=progress)
             if args.chat_stdin:
                 require(not sys.stdin.isatty(), "redirected JSON selection required")
                 selected=json.loads(sys.stdin.read())
@@ -304,6 +333,8 @@ def main(argv=None):
             return 0
     except (IncompleteArchive,IncompleteProjection):
         diagnostic("incomplete")
+        if args.command=="build" and build_summary:
+            _print({"status":"refused-incomplete",**build_summary})
         print("Strict operation refused incomplete interpretation; use --best-effort only after review.",file=sys.stderr)
         return 3
     except KeyboardInterrupt:

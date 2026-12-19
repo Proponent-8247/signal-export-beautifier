@@ -94,7 +94,10 @@ class PrivateWindows:
             self.api.k.LocalFree(sd)
 
     def verify(self, handle, directory):
-        identity = self.api.validate(handle, directory)
+        return self.api.validate(handle, directory)
+
+    def verify_private(self, handle, directory):
+        identity = self.verify(handle, directory)
         owner, dacl, sd = C.c_void_p(), C.c_void_p(), C.c_void_p()
         error = self.a.GetSecurityInfo(handle, 1, 5, C.byref(owner), None,
                                        C.byref(dacl), None, C.byref(sd))
@@ -174,6 +177,20 @@ class PrivateWindows:
         finally:
             self.api.k.LocalFree(sd)
 
+    def check_writable_directory(self, handle):
+        # Request add-file/add-directory rights without modifying the directory.
+        reopen=self.api.k.ReOpenFile
+        reopen.argtypes=[W.HANDLE,W.DWORD,W.DWORD,W.DWORD]
+        reopen.restype=W.HANDLE
+        opened=reopen(handle,0x001200a7,7,0x02200000)
+        if not opened or opened==C.c_void_p(-1).value:
+            raise C.WinError(C.get_last_error())
+        try:
+            if self.verify(opened,True)!=self.verify(handle,True):
+                raise OSError("destination directory identity changed")
+        finally:
+            self.api.k.CloseHandle(opened)
+
     def _open(self, parent, name, *, directory, access, disposition, share, sd=None):
         portable_component(name)
         encoded = name.encode("utf-16-le")
@@ -199,7 +216,7 @@ class PrivateWindows:
             handle = self._open(parent, name, directory=True, access=0x001200a7,
                                 disposition=2, share=3, sd=sd)
         try:
-            return self.verify(handle, True)
+            return self.verify_private(handle, True)
         finally:
             self.api.k.CloseHandle(handle)
 
@@ -219,9 +236,10 @@ class PrivateWindows:
             raise
         return os.fdopen(fd, "r+b")
 
-    def verify_stream(self, stream):
+    def verify_stream(self, stream, *, restrictive=False):
         import msvcrt
-        return self.verify(msvcrt.get_osfhandle(stream.fileno()), False)
+        verify = self.verify_private if restrictive else self.verify
+        return verify(msvcrt.get_osfhandle(stream.fileno()), False)
 
     def rename(self, parent, old, new, *, replace, directory=False, expected_identity=None):
         portable_component(new)
