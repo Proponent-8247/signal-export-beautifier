@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import ctypes
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
+from uuid import uuid4
 
 from .pathrules import UnsafePathError, portable_component
 from .securefs import SecureRoot
@@ -235,6 +238,66 @@ class PrivateDirectory:
                 os.fsync(fd)
             finally:
                 os.close(fd)
+
+
+@dataclass(frozen=True)
+class SessionArchive:
+    """An exclusively created private working directory, owned by one live session."""
+    path: Path
+    identity: tuple
+    parent_identity: tuple
+    source_identity: tuple
+
+    @property
+    def archive(self):
+        return self.path / "archive"
+
+    @classmethod
+    def create(cls, parent: SecureRoot, source: SecureRoot):
+        if source.identity in parent.ancestors:
+            raise UnsafePathError("working directory overlaps source")
+        with PrivateDirectory.create(parent, "seb-quick-" + uuid4().hex) as workspace:
+            return cls(workspace.path, workspace.root.identity, parent.identity, source.identity)
+
+    def remove(self):
+        """Only the directory acquired by this session, never a recovered path."""
+        with SecureRoot(self.path.parent) as parent:
+            if parent.identity != self.parent_identity:
+                raise UnsafePathError("working parent changed")
+            _check_destination_parent(parent)
+            with PrivateDirectory.open(self.path) as workspace:
+                root = workspace.root
+                if root.identity != self.identity or set(root.listdir()) - {"archive"}:
+                    raise UnsafePathError("working directory changed")
+                # Refuse unexpected source roots, links, mount crossings and
+                # nonregular entries before the constrained recursive removal.
+                stack = [None]
+                while stack:
+                    directory = stack.pop()
+                    names = root.listdir(directory)
+                    if {"metadata.json", "main.jsonl"} <= set(names):
+                        raise UnsafePathError("working directory contains a source export")
+                    for name in names:
+                        relative = name if directory is None else directory + "/" + name
+                        if root.entry_type(relative) == "directory":
+                            with root._open(tuple(relative.split("/")), True) as child:
+                                if child.identity == self.source_identity:
+                                    raise UnsafePathError("working directory contains original source")
+                            stack.append(relative)
+                root.verify_root()
+            _check_destination_parent(parent)
+            with parent._open((self.path.name,), True) as current:
+                if current.identity != self.identity:
+                    raise UnsafePathError("working directory identity changed")
+            # Linux uses descriptor-relative, symlink-safe rmtree. Windows
+            # pins the non-reparse ancestor handles and denies other writers.
+            if sys.platform == "win32":
+                shutil.rmtree(self.path)
+            elif shutil.rmtree.avoids_symlink_attacks:
+                shutil.rmtree(self.path.name, dir_fd=_root_handle(parent))
+            else:
+                raise UnsafePathError("safe recursive removal unavailable")
+            parent.verify_root()
 
 
 def publish_directory(parent: SecureRoot, old: str, new: str, identity) -> None:

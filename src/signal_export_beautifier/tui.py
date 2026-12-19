@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -10,8 +11,10 @@ import sys
 import unicodedata
 
 from .canonical import SourceChangedError
+from .derivative import _reject_source_ancestors
 from .pathrules import portable_component
-from .securefs import SecureRoot
+from .private_workspace import SessionArchive
+from .securefs import SecureRoot, preflight_destination
 from .version import APP_VERSION
 
 PHASES={
@@ -111,7 +114,8 @@ async def run_cli(args, progress, selection=None):
         return code,json.loads(output) if output.strip() else None
     finally:
         if process.returncode is None:
-            process.terminate()
+            with suppress(ProcessLookupError):
+                process.terminate()
             await process.wait()
 
 
@@ -119,7 +123,7 @@ def create_app():
     # Keep the CLI and all core imports usable without the optional packages.
     from rich.text import Text
     from textual.app import App, ComposeResult
-    from textual.containers import Grid, Horizontal, VerticalScroll
+    from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
     from textual.screen import ModalScreen
     from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, OptionList, Select, SelectionList, Static
     from textual.widgets.option_list import Option
@@ -327,6 +331,8 @@ def create_app():
         CSS="""
         Screen { layout: vertical; }
         #form { height: 1fr; padding: 0 1; }
+        #archival-controls, #quick-controls { height: auto; }
+        #quick-location { height: auto; }
         .buttons { height: auto; grid-size: 2; grid-columns: 1fr 1fr; grid-rows: 3; grid-gutter: 0 1; }
         .buttons Button { width: 1fr; min-width: 0; margin: 0; }
         Button { min-width: 14; }
@@ -345,42 +351,61 @@ def create_app():
         def __init__(self):
             super().__init__()
             self.built_sources={}
+            self.workflow="quick"
+            self.quick_workspace=None
+            self.quick_paths=None
 
         def compose(self) -> ComposeResult:
             yield Header()
             with VerticalScroll(id="form"):
+                yield Label("Workflow")
+                yield Select([("Quick export (temporary working archive)","quick"),
+                              ("Archival export (keep a reusable private archive)","archive")],
+                             value="quick",allow_blank=False,id="workflow")
+                yield Static("Quick: keep only the finished export after normal cleanup. Archival: retain all original data in a reusable private archive.", classes="note", markup=False)
                 yield Label("1. Original export")
                 yield Static("Select the untouched Signal export containing metadata.json and main.jsonl. Browse avoids pasting paths.", classes="note", markup=False)
                 with Horizontal(classes="path-row"):
                     yield Input(placeholder="Existing original export directory",id="source")
                     yield Button("Browse",id="browse-source")
-                yield Label("Private archive (never share)")
-                yield Static("Full preservation copy with sensitive raw data. Choose a separate folder or name a new one.", classes="note", markup=False)
+                yield Label("2. Export destination")
+                yield Static("New folder for HTML/JSONL export, or existing folder for verification. Keep separate from the original and private archive.", classes="note", markup=False)
                 with Horizontal(classes="path-row"):
-                    yield Input(placeholder="Private archive directory",id="archive")
-                    yield Button("Browse",id="browse-archive")
+                    yield Input(placeholder="New output directory",id="view")
+                    yield Button("Browse",id="browse-view")
                 yield Checkbox("Best effort: allow explicitly marked incomplete output",id="best")
                 yield Static("Leave off for strict completeness. Enable only after reviewing missing or unsupported records.", classes="note", markup=False)
-                with Grid(classes="buttons"):
-                    yield Button("Plan (read-only)",id="plan")
-                    yield Button("Build private archive",id="build",variant="primary")
-                    yield Button("Load conversations",id="list")
-                yield Static("Plan: inspect without writing. Build: preserve and verify. Load: list conversations from the archive.", classes="note", markup=False)
-                yield Label("2. Select conversations explicitly (labels are private)")
+                with Vertical(id="quick-controls"):
+                    yield Static("Prepare verifies and copies the full source into a private working folder beside the output, then loads chats. Allow space for the full source plus output. The working folder is removed after export, discard or normal quit; an interruption can leave it behind.", classes="note", markup=False)
+                    with Grid(classes="buttons"):
+                        yield Button("Prepare & load chats",id="prepare",variant="primary")
+                        yield Button("Discard working copy",id="discard",disabled=True)
+                    yield Static("",id="quick-location",markup=False)
+                with Vertical(id="archival-controls"):
+                    yield Label("Private archive (never share)")
+                    yield Static("Reusable full-fidelity working archive: exact source bytes, normalized records, metadata, attachments and integrity hashes. Not the finished HTML/JSONL. Choose a separate folder; retain it for repeated exports.", classes="note", markup=False)
+                    with Horizontal(classes="path-row"):
+                        yield Input(placeholder="Private archive directory",id="archive")
+                        yield Button("Browse",id="browse-archive")
+                    with Grid(classes="buttons"):
+                        yield Button("Plan (read-only)",id="plan")
+                        yield Button("Build private archive",id="build",variant="primary")
+                        yield Button("Load conversations",id="list")
+                    yield Static("Plan: inspect without writing. Build: preserve and verify. Load: list conversations from the archive.", classes="note", markup=False)
+                    yield Checkbox("Original source unavailable or unknown (detached archive)",id="detached")
+                    yield Static("Detached: only if the original location is unknown/unavailable.", classes="note", markup=False)
+                    with Grid(classes="buttons"):
+                        yield Button("Verify archive",id="verify-archive")
+                        yield Button("Inspect recovery",id="recover")
+                yield Label("3. Select conversations (labels are private)")
                 yield Static("Check only conversations to include. Select all or clear the current selection.", classes="note", markup=False)
                 yield SelectionList(id="chats")
                 with Grid(classes="buttons"):
                     yield Button("Select all",id="all")
                     yield Button("Clear selection",id="none")
-                yield Label("3. New derivative destination")
-                yield Static("Separate output for selected conversations; review before sharing. New folder for Export; existing folder for Verify derivative.", classes="note", markup=False)
-                with Horizontal(classes="path-row"):
-                    yield Input(placeholder="New output directory",id="view")
-                    yield Button("Browse",id="browse-view")
-                yield Checkbox("Original source unavailable or unknown (detached archive)",id="detached")
                 yield Checkbox("Include verified media (may identify people)",id="media")
                 yield Checkbox("Show owner label",id="owner")
-                yield Static("Detached: only if the original location is unknown/unavailable. Media and owner identity are opt-in; they may reveal identities.", classes="note", markup=False)
+                yield Static("Media and owner identity are opt-in; they may reveal identities.", classes="note", markup=False)
                 yield Label("Privacy mode")
                 yield Select([("Scoped share","share"),("Private viewer (sensitive details)","private-viewer")],
                              value="share",allow_blank=False,id="mode")
@@ -391,18 +416,19 @@ def create_app():
                 yield Static("HTML: offline interactive viewer. JSONL: machine-readable messages. Both: create both formats.", classes="note", markup=False)
                 with Grid(classes="buttons"):
                     yield Button("Export selected",id="export",variant="primary")
-                    yield Button("Verify archive",id="verify-archive")
                     yield Button("Verify derivative",id="verify-view")
-                    yield Button("Inspect recovery",id="recover")
-                yield Static("Export: create the selected derivative. Verify: check integrity, not authorship. Recovery: inspect generations without changing them.", classes="note", markup=False)
-            yield Static("Ready. Plan does not write; Build and Export require explicit actions.",id="status",markup=False)
+                yield Static("Export: create the selected derivative. Verify: check integrity, not authorship. Recovery (archival mode): inspect generations without changing them.", classes="note", markup=False)
+            yield Static("Ready. Quick: choose source and output, then Prepare. Archival: Plan first.",id="status",markup=False)
             yield Footer()
 
         def on_mount(self):
             tips = {
+                "workflow": "Quick removes its private working copy; archival retains a reusable full copy.",
+                "prepare": "Plan, build and verify a private working archive, then load conversations.",
+                "discard": "Remove only the working archive created by this session; never delete source or output.",
                 "source": "The original, unmodified Signal export folder.",
                 "browse-source": "Browse to the original export folder or select its metadata.json/main.jsonl.",
-                "archive": "The private preservation archive; keep it separate and never share it.",
+                "archive": "Full source preservation and reusable processing data, not HTML/JSONL. Never share it.",
                 "browse-archive": "Choose an existing archive or name a new folder under a selected parent.",
                 "best": "Allow marked incomplete results instead of strict refusal.",
                 "plan": "Inspect and pin the source inventory without writing.",
@@ -425,6 +451,33 @@ def create_app():
             }
             for ident, tip in tips.items():
                 self.query_one("#"+ident).tooltip = tip
+            self.update_workflow()
+
+        def update_workflow(self):
+            quick=self.workflow=="quick"
+            active=self.quick_workspace is not None
+            self.query_one("#quick-controls").display=quick
+            self.query_one("#archival-controls").display=not quick
+            self.query_one("#workflow",Select).disabled=active
+            self.query_one("#prepare",Button).disabled=active
+            self.query_one("#discard",Button).disabled=not active
+            for ident in ("source","view","browse-source","browse-view"):
+                self.query_one("#"+ident).disabled=active
+            self.query_one("#quick-location",Static).update(
+                Text("Private working folder: "+repr(str(self.quick_workspace.path))) if active else "")
+
+        def on_select_changed(self,event:Select.Changed):
+            if event.select.id!="workflow" or event.value not in {"quick","archive"} or event.value==self.workflow:
+                return
+            if self.busy or self.quick_workspace is not None:
+                self.query_one("#workflow",Select).value=self.workflow
+                return
+            self.workflow=event.value
+            self.plan=None
+            self.listing=None
+            self.query_one("#chats",SelectionList).clear_options()
+            self.update_workflow()
+            self.status("Quick: choose source and output, then Prepare." if self.workflow=="quick" else "Archival: choose a private archive; Plan before building.")
 
         def status(self,message):
             self.status_message=message
@@ -439,13 +492,35 @@ def create_app():
         def action_quit(self):
             if self.busy:
                 self.status("An operation is running; ordinary quit is disabled until it finishes.")
+            elif self.quick_workspace is not None:
+                self.start_operation("quit",None,None)
             else:
                 self.exit()
+
+        def start_operation(self,action,args,state,selection=None):
+            self.busy=True
+            self.query_one("#form").disabled=True
+            self.status("Running "+action+" ...")
+            self.run_worker(self.perform(action,args,state,selection),exclusive=True,exit_on_error=False)
 
         def on_button_pressed(self,event:Button.Pressed):
             if self.busy:
                 return
             action=event.button.id
+            if action=="prepare":
+                if self.workflow!="quick" or self.quick_workspace is not None:
+                    return
+                try:
+                    paths=(self.path("source"),self.path("view"))
+                except ValueError as error:
+                    self.status(str(error))
+                    return
+                self.start_operation("prepare",None,paths)
+                return
+            if action=="discard":
+                if self.workflow=="quick" and self.quick_workspace is not None:
+                    self.start_operation("discard",None,None)
+                return
             if action in {"browse-source","browse-archive","browse-view"}:
                 name=action.removeprefix("browse-")
                 field=self.query_one("#"+name,Input)
@@ -472,7 +547,16 @@ def create_app():
             try:
                 selection=None
                 best=["--best-effort"] if self.checked("best") else []
-                archive=self.path("archive") if action!="verify-view" else None
+                archive=None
+                if action!="verify-view":
+                    if self.workflow=="quick":
+                        if action!="export" or self.quick_workspace is None:
+                            raise ValueError("Prepare and load conversations first.")
+                        if self.quick_paths!=(self.path("source"),self.path("view")):
+                            raise ValueError("Discard the working archive before changing paths.")
+                        archive=str(self.quick_workspace.archive)
+                    else:
+                        archive=self.path("archive")
                 if action in {"plan","build"}:
                     source=self.path("source")
                     paths=(source,archive)
@@ -511,11 +595,11 @@ def create_app():
                         args.append("--chat-stdin")
                         selection=list(chats.selected)
                     source=self.query_one("#source",Input).value
-                    original=self.built_sources.get(archive)
+                    original=self.quick_paths[0] if self.workflow=="quick" else self.built_sources.get(archive)
                     if original is not None and source.strip() and _path(source)!=original:
                         raise ValueError("Keep the original source path used for this build.")
                     if original is not None or source.strip():
-                        if self.checked("detached"):
+                        if self.workflow=="archive" and self.checked("detached"):
                             raise ValueError("Do not select detached mode when the original source is known.")
                         args.extend(["--original-source",original or _path(source)])
                     elif self.checked("detached"):
@@ -547,13 +631,74 @@ def create_app():
             except ValueError as error:
                 self.status(str(error))
                 return
-            self.busy=True
-            self.query_one("#form").disabled=True
-            self.status("Running "+action+" ...")
-            self.run_worker(self.perform(action,args,state,selection),exclusive=True,exit_on_error=False)
+            self.start_operation(action,args,state,selection)
+
+        def load_listing(self,result,archive,code):
+            options=[(Text(f'{_local_label(item.get("label","Unknown"))} ({item["message_count"]} messages) '
+                           f'[{_local_label(item["id"].rsplit(":",1)[-1])}]'),item["id"],False)
+                     for item in result["conversations"]]
+            self.query_one("#chats",SelectionList).add_options(options)
+            self.listing=(archive,result["manifest_sha256"],code==3)
+            self.status(f"Loaded {len(options)} conversations. Select explicitly."
+                        +(" Archive is incomplete." if code==3 else ""))
+
+        async def cleanup_quick(self):
+            if self.quick_workspace is None:
+                return True
+            self.listing=None
+            self.query_one("#chats",SelectionList).clear_options()
+            try:
+                await asyncio.to_thread(self.quick_workspace.remove)
+            except (OSError, ValueError, RuntimeError):
+                self.status("Working copy cleanup refused or failed. Private files may remain at the displayed location.")
+                return False
+            self.quick_workspace=None
+            self.quick_paths=None
+            return True
+
+        async def prepare_quick(self,paths):
+            self.listing=None
+            self.query_one("#chats",SelectionList).clear_options()
+            source,view=map(Path,paths)
+            best=["--best-effort"] if self.checked("best") else []
+            with SecureRoot(source) as original, SecureRoot(view.parent) as parent:
+                preflight_destination(original,view)
+                _reject_source_ancestors(parent)
+                if view.name.casefold() in {name.casefold() for name in parent.listdir()}:
+                    raise ValueError("Quick export needs a new output folder.")
+                self.quick_workspace=SessionArchive.create(parent,original)
+                self.quick_paths=paths
+            self.update_workflow()
+            archive=str(self.quick_workspace.archive)
+            progress=lambda phase:self.status("Progress: "+phase)
+            code,result=await run_cli(["plan","-i",str(source),"-o",archive],progress)
+            if result is None or code not in {0,3} or (code==3 and not best):
+                raise ValueError("Plan refused or incomplete; review source and best-effort option.")
+            code,built=await run_cli(["build","-i",str(source),"-o",archive,
+                                     "--expect-source-sha256",result["source_sha256"],"--progress",*best],progress)
+            if built is None or code not in {0,3}:
+                raise ValueError("Working archive build refused; review source, space and best-effort option.")
+            code,listed=await run_cli(["list","-i",archive,"--labels",
+                                      "--expect-manifest-sha256",built["manifest_sha256"]],progress)
+            if listed is None or code not in {0,3}:
+                raise ValueError("Working archive failed conversation loading.")
+            self.load_listing(listed,archive,code)
 
         async def perform(self,action,args,state,selection=None):
             try:
+                if action=="prepare":
+                    try:
+                        await self.prepare_quick(state)
+                    except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+                        if await self.cleanup_quick():
+                            self.status("Prepare refused or failed. Check disjoint paths, space, permissions and completeness. No output published.")
+                    return
+                if action in {"discard","quit"}:
+                    if await self.cleanup_quick():
+                        self.status("Working copy removed. Original and output were not changed.")
+                        if action=="quit":
+                            self.exit()
+                    return
                 code,result=await run_cli(args,lambda phase:self.status("Progress: "+phase),selection)
                 if code not in {0,3} or result is None:
                     self.status("Operation refused or failed. Check paths, permissions, selection and integrity. Exit "+str(code)+".")
@@ -563,13 +708,7 @@ def create_app():
                     self.status(f'Plan ready: {result["files"]} files, {result["bytes"]} bytes. '
                                 +("Incomplete interpretation; best effort required." if code==3 else "No writes; review then Build."))
                 elif action=="list":
-                    self.listing=(state,result["manifest_sha256"],code==3)
-                    options=[(Text(f'{_local_label(item.get("label","Unknown"))} ({item["message_count"]} messages) '
-                                   f'[{_local_label(item["id"].rsplit(":",1)[-1])}]'),item["id"],False)
-                             for item in result["conversations"]]
-                    self.query_one("#chats",SelectionList).add_options(options)
-                    self.status(f"Loaded {len(options)} conversations. Select explicitly."
-                                +(" Archive is incomplete." if code==3 else ""))
+                    self.load_listing(result,state,code)
                 elif action=="recover":
                     candidates=result["candidates"]
                     invalid=sum(row["status"]=="invalid" for row in candidates)
@@ -577,6 +716,11 @@ def create_app():
                 else:
                     if action=="export":
                         self.last_export=(state,result["manifest_sha256"])
+                        if self.workflow=="quick":
+                            removed=await self.cleanup_quick()
+                            self.status(("INCOMPLETE: " if code==3 else "Verified: ")+"export. "+
+                                        ("Working copy removed." if removed else "Cleanup failed; private files remain at the displayed location."))
+                            return
                     if action=="build":
                         self.built_sources[state[1]]=state[0]
                         self.plan=None
@@ -587,6 +731,7 @@ def create_app():
             finally:
                 self.busy=False
                 self.query_one("#form").disabled=False
+                self.update_workflow()
 
     return Builder()
 

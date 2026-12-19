@@ -55,13 +55,17 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         await pilot.pause(0.25)
 
     async def open_picker(self, app, pilot, field):
-        app.query_one("#browse-"+field, Button).focus()
+        button=app.query_one("#browse-"+field, Button)
+        button.focus()
+        await pilot.pause()
+        self.assertIs(app.focused,button)
         await pilot.press("enter")
-        for _ in range(100):
+        for _ in range(200):
             await pilot.pause(0.05)
             if getattr(app.screen, "current", None) is not None and not app.screen.loading:
                 return app.screen
-        self.fail("Picker did not open a local folder")
+        self.fail(f"Picker did not open a local folder: screen={type(app.screen).__name__}, "
+                  f"loading={getattr(app.screen, 'loading', None)}, focused={getattr(app.focused, 'id', None)}")
 
     async def pick_entry(self, app, pilot, path):
         screen=app.screen
@@ -80,6 +84,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         fixture(self.source)
         app=create_app()
         async with app.run_test(size=(110,45)) as pilot:
+            app.query_one("#workflow",Select).value="archive"
+            await pilot.pause()
             for ident in ("source","browse-source","archive","best","plan","build","list",
                           "chats","all","none","view","detached","media","owner","mode","format",
                           "export","verify-archive","verify-view","recover"):
@@ -149,6 +155,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("folder", plain), names)
         app=create_app()
         async with app.run_test(size=(60,20)) as pilot:
+            app.query_one("#workflow",Select).value="archive"
+            await pilot.pause()
             app.query_one("#source", Input).value=str(self.base)
             picker=await self.open_picker(app,pilot,"source")
             options=picker.query_one("#picker-entries",OptionList)
@@ -171,6 +179,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         app=create_app()
         with patch("signal_export_beautifier.tui._picker_directory",side_effect=slow):
             async with app.run_test(size=(80,24)) as pilot:
+                app.query_one("#workflow",Select).value="archive"
+                await pilot.pause()
                 app.query_one("#source",Input).value=str(self.base)
                 app.query_one("#browse-source",Button).focus()
                 await pilot.press("enter")
@@ -192,6 +202,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         fixture(self.source)
         app=create_app()
         async with app.run_test(size=(80,24)) as pilot:
+            app.query_one("#workflow",Select).value="archive"
+            await pilot.pause()
             self.set_paths(app)
             app.query_one("#source",Input).value="~seb-no-such-user-9d58f"
             await self.press(app,pilot,"plan")
@@ -201,11 +213,79 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"plan")
             self.assertIsNotNone(app.plan)
 
+    async def test_quick_export_selects_and_cleans_working_copy(self):
+        fixture(self.source)
+        original=(self.source/"main.jsonl").read_bytes()
+        app=create_app()
+        async with app.run_test(size=(100,40)) as pilot:
+            self.set_paths(app)
+            self.assertEqual(app.workflow,"quick")
+            self.assertFalse(app.query_one("#archival-controls").display)
+            await self.press(app,pilot,"prepare")
+            self.assertIsNotNone(app.quick_workspace,app.status_message)
+            working=app.quick_workspace.path
+            self.assertTrue(working.is_dir())
+            self.assertTrue(app.query_one("#workflow",Select).disabled)
+            self.assertTrue(app.query_one("#source",Input).disabled)
+            self.assertFalse(self.view.exists())
+            self.assertFalse(self.archive.exists())
+            chats=app.query_one("#chats",SelectionList)
+            self.assertEqual(chats.option_count,2)
+            self.assertEqual(chats.selected,[])
+            await self.press(app,pilot,"export")
+            self.assertFalse(self.view.exists())
+            await self.press(app,pilot,"all")
+            self.assertEqual(len(chats.selected),2)
+            await self.press(app,pilot,"none")
+            self.assertEqual(chats.selected,[])
+            chats.select(chats.get_option_at_index(0).value)
+            app.query_one("#format",Select).value="both"
+            await self.press(app,pilot,"export")
+            self.assertIsNone(app.quick_workspace,app.status_message)
+            self.assertFalse(working.exists())
+            self.assertEqual(verify_derivative(self.view).status,"valid-complete")
+            self.assertIn(b"selected synthetic body",(self.view/"messages.jsonl").read_bytes())
+            self.assertNotIn(b"UNSELECTED_CANARY",(self.view/"messages.jsonl").read_bytes())
+            self.assertEqual((self.source/"main.jsonl").read_bytes(),original)
+            await self.press(app,pilot,"verify-view")
+            self.assertIn("Verified: verify-view",app.status_message)
+
+    async def test_quick_refuses_overlap_and_incomplete_then_discards(self):
+        fixture(self.source,unknown=True)
+        app=create_app()
+        async with app.run_test(size=(100,40)) as pilot:
+            self.set_paths(app)
+            app.query_one("#view",Input).value=str(self.source/"unsafe")
+            await self.press(app,pilot,"prepare")
+            self.assertIsNone(app.quick_workspace)
+            self.assertFalse((self.source/"unsafe").exists())
+            self.assertFalse(list(self.source.glob("seb-quick-*")))
+            app.query_one("#view",Input).value=str(self.view)
+            await self.press(app,pilot,"prepare")
+            self.assertIsNone(app.quick_workspace,app.status_message)
+            self.assertFalse(list(self.base.glob("seb-quick-*")))
+            app.query_one("#best",Checkbox).value=True
+            await self.press(app,pilot,"prepare")
+            self.assertIsNotNone(app.quick_workspace,app.status_message)
+            working=app.quick_workspace.path
+            self.assertTrue(app.listing[2])
+            await self.press(app,pilot,"all")
+            app.query_one("#best",Checkbox).value=False
+            await self.press(app,pilot,"export")
+            self.assertFalse(self.view.exists())
+            self.assertTrue(working.exists())
+            await self.press(app,pilot,"discard")
+            self.assertFalse(working.exists())
+            self.assertIsNone(app.quick_workspace)
+            self.assertTrue((self.source/"main.jsonl").exists())
+
     async def test_guided_scope_and_digest_pins(self):
         fixture(self.source)
         original=(self.source/"main.jsonl").read_bytes()
         app=create_app()
         async with app.run_test(size=(120,50)) as pilot:
+            app.query_one("#workflow",Select).value="archive"
+            await pilot.pause()
             self.set_paths(app)
             await self.press(app,pilot,"build")
             self.assertFalse(self.archive.exists())
@@ -261,6 +341,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         fixture(self.source,unknown=True)
         app=create_app()
         async with app.run_test(size=(120,50)) as pilot:
+            app.query_one("#workflow",Select).value="archive"
+            await pilot.pause()
             self.set_paths(app)
             await self.press(app,pilot,"plan")
             self.assertTrue(app.plan[3])
@@ -292,6 +374,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             return 0,{"manifest_sha256":"c"*64}
         with patch("signal_export_beautifier.tui.run_cli",side_effect=controlled):
             async with app.run_test(size=(120,50)) as pilot:
+                app.query_one("#workflow",Select).value="archive"
+                await pilot.pause()
                 self.set_paths(app)
                 await self.press(app,pilot,"list")
                 chats=app.query_one("#chats",SelectionList)
@@ -310,6 +394,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         fixture(self.source)
         app=create_app()
         async with app.run_test(size=(100,40)) as pilot:
+            app.query_one("#workflow",Select).value="archive"
+            await pilot.pause()
             self.set_paths(app)
             await self.press(app,pilot,"plan")
             with (self.source/"main.jsonl").open("ab") as stream:
@@ -332,6 +418,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("signal_export_beautifier.tui.run_cli",side_effect=controlled) as run:
             async with app.run_test(size=(100,40)) as pilot:
+                app.query_one("#workflow",Select).value="archive"
+                await pilot.pause()
                 self.set_paths(app)
                 app.query_one("#plan",Button).focus()
                 await pilot.press("enter")

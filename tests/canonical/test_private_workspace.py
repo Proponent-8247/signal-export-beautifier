@@ -5,7 +5,7 @@ import subprocess
 import unittest
 
 from signal_export_beautifier.securefs import SecureRoot, UnsafePathError
-from signal_export_beautifier.private_workspace import PrivateDirectory, publish_directory
+from signal_export_beautifier.private_workspace import PrivateDirectory, SessionArchive, publish_directory
 
 
 class PrivateWorkspaceTests(unittest.TestCase):
@@ -13,6 +13,35 @@ class PrivateWorkspaceTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
+
+    def test_session_archive_only_removes_its_owned_workspace(self):
+        source=self.base/"source"
+        source.mkdir()
+        (source/"main.jsonl").write_bytes(b"untouched")
+        with SecureRoot(self.base) as parent, SecureRoot(source) as original:
+            session=SessionArchive.create(parent,original)
+        with PrivateDirectory.open(session.path) as workspace:
+            with workspace.subdirectory("archive",create=True) as archive:
+                archive.write_bytes("record",b"synthetic")
+            workspace.write_bytes("unrelated",b"keep")
+        with self.assertRaises(OSError):
+            session.remove()
+        self.assertEqual((session.path/"unrelated").read_bytes(),b"keep")
+        (session.path/"unrelated").unlink()
+        moved=session.path.with_name("moved-session")
+        session.path.rename(moved)
+        with SecureRoot(self.base) as parent:
+            with PrivateDirectory.create(parent,session.path.name) as replacement:
+                replacement.write_bytes("unrelated",b"keep")
+        with self.assertRaises(OSError):
+            session.remove()
+        self.assertEqual((session.path/"unrelated").read_bytes(),b"keep")
+        (session.path/"unrelated").unlink()
+        session.path.rmdir()
+        moved.rename(session.path)
+        session.remove()
+        self.assertFalse(session.path.exists())
+        self.assertEqual((source/"main.jsonl").read_bytes(),b"untouched")
 
     def test_private_exclusive_files_and_nested_directory(self):
         with SecureRoot(self.base) as parent, PrivateDirectory.create(parent, "private") as directory:
