@@ -86,6 +86,11 @@ class CoverageTests(unittest.TestCase):
                 for token in (b"UNSELECTED_PERSON_CANARY",b"UNSELECTED_BODY_CANARY",b"PRIVATE_UNKNOWN_CANARY"):
                     if token in p.read_bytes():
                         raise AssertionError("Unselected source material in derivative")
+        cls.private = base / "private"
+        private_result=export_bundle(archive,cls.private,ProjectionPolicy(
+            (namespace+":conversation:10",),mode="private-viewer",best_effort=True),original_source=source)
+        if verify_derivative(cls.private,expected_sha256=private_result.manifest_sha256).status!="valid-incomplete":
+            raise AssertionError("Private viewer failed verification")
         cls.api = sync_playwright().start()
         cls.addClassCleanup(cls.api.stop)
         engine = os.environ["SEB_BROWSER"]
@@ -123,7 +128,7 @@ class CoverageTests(unittest.TestCase):
         expect(page.locator("#conversation option")).to_have_count(3)
         page.locator("#conversation").select_option(label="Synthetic Alpha (170)")
         page.locator("#conversation").focus()
-        for target in ("show-messages","show-attachments","zone","query"):
+        for target in ("show-messages","show-attachments","show-profiles","zone","query"):
             page.keyboard.press("Tab")
             expect(page.locator("#"+target)).to_be_focused()
         page.keyboard.type("shared needle")
@@ -199,3 +204,20 @@ class CoverageTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
+
+    def test_private_profiles_and_audit(self):
+        context=self.browser.new_context(offline=True)
+        self.addCleanup(context.close)
+        page=context.new_page()
+        errors=[]
+        page.on("pageerror",lambda error:errors.append(str(error)))
+        page.goto((self.private/"export.html").as_uri())
+        page.locator("#messages article.message").first.get_by_text("Message information",exact=True).click()
+        expect(page.locator(".message-info").first).to_contain_text("Raw byte offset")
+        expect(page.locator(".message-info").first).to_contain_text("Source record ordinal")
+        page.locator("#show-profiles").click()
+        expect(page.locator("#profile-panel")).to_be_visible()
+        expect(page.locator("#profile-content")).to_contain_text("Synthetic Alpha")
+        expect(page.locator("#profile-content")).to_contain_text("profileGivenName")
+        expect(page.locator("#profile-content")).not_to_contain_text("UNSELECTED_PERSON_CANARY")
+        self.assertEqual(errors,[])

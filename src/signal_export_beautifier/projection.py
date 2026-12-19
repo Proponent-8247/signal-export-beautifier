@@ -7,7 +7,7 @@ from hashlib import sha256
 import re
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
-from .canonical import CanonicalRecord, SCHEMA_VERSION, canonical_json
+from .canonical import CanonicalRecord, SCHEMA_VERSION, canonical_json, GROUP_UPDATE_FIELDS
 from .relationships import group_members
 
 VIEW_SCHEMA = "v1.0.0"
@@ -40,6 +40,15 @@ PRIVATE_PROFILE_FIELDS = {
               "snapshot.membersPendingAdminApproval.exported","snapshot.membersBanned.exported"},
     "callLink": {"name","restrictions","expirationMs"},
 }
+GROUP_DETAIL_FIELDS = {name: {key for key, kind in fields.items()
+                              if kind not in {'aci','pni','service','invitees'}}
+                       for name, fields in GROUP_UPDATE_FIELDS.items()}
+EVENT_DETAIL_FIELDS = {'profileChange': {'previousName','newName'},
+                       'learnedProfileChange': {'sharedName'}}
+PRIVATE_EVENT_DETAIL_FIELDS = {'threadMerge': {'previousE164'},
+                               'sessionSwitchover': {'e164'},
+                               'learnedProfileChange': {'e164','username'},
+                               'individualCall': {'read'}, 'groupCall': {'read'}}
 PRIVATE_CHAT_FIELDS = {"archived","markedUnread","dontNotifyForMentionsIfMuted","notifyForCallsIfMuted",
                        "notifyForMentionsIfMuted","notifyForRepliesIfMuted","showUnreadReminders",
                        "pinnedOrder","expirationTimerMs","muteUntilMs","expireTimerVersion"}
@@ -274,7 +283,11 @@ class Projection:
                     for status in item.get("send_statuses", []):
                         if status.get("recipient_status") == "resolved":
                             self._add_recipient(status.get("recipient_ref"))
-                    for update in (item.get("event") or {}).get("updates", []):
+                    event = item.get("event") or {}
+                    for role in ("ringer","started_by","admin"):
+                        if event.get(role+"_status") == "resolved":
+                            self._add_recipient(event.get(role+"_ref"))
+                    for update in event.get("updates", []):
                         for actor in update["actors"]:
                             if actor.get("recipient_status") == "resolved":
                                 self._add_recipient(actor.get("recipient_ref"))
@@ -324,7 +337,7 @@ class Projection:
                         elif quote.get("author_status") == "resolved":
                             self._add_recipient(quote.get("author_ref"))
         if self.policy.mode=="private-viewer":
-            for ref in set(self._chat_peers.values()):
+            for ref in sorted(set(self._chat_peers.values())):
                 variant,profile=self._profiles.get(ref,(None,None))
                 if variant!="group":
                     continue
@@ -508,24 +521,35 @@ class Projection:
             for key in ("started", "ended"):
                 if key in event:
                     view[key] = _time(event[key])
-            for key, values in (("direction", {"INCOMING", "OUTGOING"}),
-                                ("state", {"ACCEPTED", "NOT_ACCEPTED", "MISSED",
+            for key, values in (("direction", {"UNKNOWN_DIRECTION", "INCOMING", "OUTGOING"}),
+                                ("state", {"UNKNOWN_STATE", "ACCEPTED", "NOT_ACCEPTED", "MISSED",
                                            "MISSED_NOTIFICATION_PROFILE", "GENERIC", "JOINED",
                                            "RINGING", "DECLINED", "OUTGOING_RING"})):
                 value = event.get(key)
                 if isinstance(value, str) and value in values:
                     view[key] = value
-            if event.get("call_type") in {"AUDIO_CALL", "VIDEO_CALL"}:
+            if event.get("call_type") in {"UNKNOWN_TYPE", "AUDIO_CALL", "VIDEO_CALL"}:
                 view["call_type"] = event["call_type"]
             # These values describe the selected event, not raw service identities.
             simple = event.get("simple_type")
             if isinstance(simple, str):
                 view["simple_type"] = simple
             details = event.get("details", {})
+            allowed = EVENT_DETAIL_FIELDS.get(event_type,set())
+            if self.policy.mode == "private-viewer":
+                allowed = allowed | PRIVATE_EVENT_DETAIL_FIELDS.get(event_type,set())
+            safe = self._safe_fields({**(event.get("source") or {}), **details}, allowed)
+            if safe:
+                view["details"] = safe
+            participants = [{"role":role,"recipient_id":self._recipient(event.get(role+"_ref"),event.get(role+"_status"))}
+                            for role in ("ringer","started_by","admin") if event.get(role+"_id") is not None]
+            if participants:
+                view["participants"] = participants
             if event_type == "expirationTimerChange" and "expiresInMs" in details:
                 view["duration_ms"] = details["expiresInMs"]
             if event_type == "groupChange":
                 view["updates"] = [{"type": u["type"] if u["supported"] else "unsupported",
+                    "details": self._safe_fields(u["details"], GROUP_DETAIL_FIELDS.get(u["type"],set())) if u["supported"] else {},
                     "actors": [{"role": a["role"], "recipient_id": self._recipient(a.get("recipient_ref"), a.get("recipient_status"))}
                                for a in u["actors"]]} for u in event.get("updates", [])]
             if event_type in {"pinMessage", "pollTerminate"}:

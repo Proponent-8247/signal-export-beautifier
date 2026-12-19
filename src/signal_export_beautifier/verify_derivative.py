@@ -16,7 +16,8 @@ from .version import APP_VERSION
 from .manifest import (InvalidArchive, UnsupportedArchive, digest_string, keys, nonnegative,
                        parse_wire, read_rows, require, wire)
 from .private_workspace import PrivateDirectory
-from .projection import PRIVATE_PROFILE_FIELDS, PRIVATE_CHAT_FIELDS
+from .projection import (PRIVATE_PROFILE_FIELDS, PRIVATE_CHAT_FIELDS, GROUP_DETAIL_FIELDS,
+                         EVENT_DETAIL_FIELDS, PRIVATE_EVENT_DETAIL_FIELDS)
 from .verify_archive import Verification
 from .verified_media import identify_signature
 
@@ -200,7 +201,7 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, p
                 require(vote["count"] is None or (nonnegative(vote["count"]) and vote["count"]<=2**32-1),"invalid vote count")
     if "event" in row:
         e=row["event"]
-        require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state","call_type","simple_type","duration_ms","updates","target_id","target_status"}
+        require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state","call_type","simple_type","duration_ms","updates","target_id","target_status","details","participants"}
                 and _string(e["type"]), "invalid event")
         for k in ("started","ended"):
             if k in e:_time(e[k])
@@ -219,10 +220,21 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, p
                 require(e["target_id"] is None, "unavailable event target must not be exposed")
         else:
             require(not {"target_id","target_status"}.intersection(e), "unexpected event target")
+        if "details" in e:
+            allowed = EVENT_DETAIL_FIELDS.get(e["type"],set())
+            if header["mode"]=="private-viewer":allowed = allowed | PRIVATE_EVENT_DETAIL_FIELDS.get(e["type"],set())
+            _details(e["details"],allowed)
+        if "participants" in e:
+            require(isinstance(e["participants"],list),"invalid event participants")
+            for actor in e["participants"]:
+                keys(actor,{"role","recipient_id"})
+                require(actor["role"] in {"ringer","started_by","admin"} and
+                        (actor["recipient_id"] is None or actor["recipient_id"] in recipients),"invalid event participant")
         if "updates" in e:
             require(e["type"]=="groupChange" and isinstance(e["updates"],list),"invalid group updates")
             for update in e["updates"]:
-                keys(update,{"type","actors"})
+                keys(update,{"type","actors","details"})
+                _details(update["details"],GROUP_DETAIL_FIELDS.get(update["type"],set()))
                 require(_string(update["type"]) and isinstance(update["actors"],list),"invalid group update")
                 for actor in update["actors"]:
                     keys(actor,{"role","recipient_id"})

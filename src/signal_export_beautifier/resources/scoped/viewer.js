@@ -6,6 +6,7 @@
   const rows = el("messages"), attachments = el("attachments");
   const pageSize = 100;
   const recipients = new Map(view.recipients.map(r => [r.id, r.label]));
+  const recipientRecords=new Map(view.recipients.map(r=>[r.id,r]));
   const location = new Map();
   for(const row of index) {
     location.set(row.id,row);
@@ -253,17 +254,20 @@
       ++epoch;
       if(closePreview)closePreview();
       if(closeHistory)closeHistory();
-      rows.replaceChildren();attachments.replaceChildren();
+      rows.replaceChildren();attachments.replaceChildren();el("profile-content").replaceChildren();
       galleryGroups=[];galleryReady=false;
       activeView=name;
       el("message-panel").hidden=name!=="messages";
       el("attachment-panel").hidden=name!=="attachments";
+      el("profile-panel").hidden=name!=="profiles";
+      el("show-profiles").setAttribute("aria-pressed",String(name==="profiles"));
       el("show-messages").setAttribute("aria-pressed",String(name==="messages"));
       el("show-attachments").setAttribute("aria-pressed",String(name==="attachments"));
     }
     if(refresh) {
       if(name==="messages")filters();
-      else scanGallery();
+      else if(name==="attachments")scanGallery();
+      else renderProfiles();
     }
   }
   function revisionOrder(root) {
@@ -398,6 +402,53 @@
       else {if(closePreview)closePreview();panel.replaceChildren();}
     });
   }
+  function fieldList(host,fields) {
+    const list=document.createElement("dl");list.className="field-list";
+    for(const [key,value] of Object.entries(fields||{})) {
+      list.append(text("dt",key),text("dd",value==null?"Not available":String(value)));
+    }
+    if(list.children.length)host.append(list);
+  }
+  function profileCard(host,record,includeMembers=false) {
+    const card=document.createElement("article");card.className="profile-card";
+    card.append(text("h3",record.label),text("p",record.kind+" · "+record.id,"variant"));
+    if(record.profile)fieldList(card,record.profile);
+    if(includeMembers&&record.members) {
+      card.append(text("h4","Group membership ("+record.members.length+")"));
+      collection(card,"Membership entries",record.members,(target,entry)=>{
+        const member=document.createElement("div");member.className="member-card";
+        member.append(text("strong",sender(entry.recipient_id)+" · "+entry.state));
+        fieldList(member,{"Recipient status":entry.recipient_status,"Role":entry.role,
+          "Joined at version":entry.joined_at_version,"Label":entry.label,"Label emoji":entry.label_emoji,
+          "Timestamp":entry.timestamp_ms,"Invited by":entry.inviter_id?sender(entry.inviter_id):entry.inviter_status});
+        const profile=recipientRecords.get(entry.recipient_id);
+        if(profile&&profile.profile) {
+          const details=document.createElement("details");details.append(text("summary","Member profile"));
+          const content=document.createElement("div");details.append(content);
+          details.addEventListener("toggle",()=>{content.replaceChildren();if(details.open)fieldList(content,profile.profile);});
+          member.append(details);
+        }
+        target.append(member);
+      },true);
+    }
+    host.append(card);
+  }
+  function renderProfiles() {
+    const host=el("profile-content");host.replaceChildren();
+    const privateView=view.header.mode==="private-viewer";
+    host.append(text("p",privateView?"Sensitive selected-conversation metadata. Source keys and unrelated records are excluded.":"This share export contains scoped labels only. Use a private-viewer export for detailed profiles and membership."));
+    const selected=el("conversation").value;
+    const chats=view.conversations.filter(c=>!selected||c.id===selected);
+    collection(host,"Conversations",chats,(target,chat)=>{
+      const card=document.createElement("section");
+      card.append(text("h3",chat.title),text("p",chat.message_count+" history records","variant"));
+      if(chat.settings)fieldList(card,chat.settings);
+      const peer=recipientRecords.get(chat.recipient_id);
+      if(peer)profileCard(card,peer,true);
+      target.append(card);
+    });
+    if(!selected)collection(host,"Scoped participant profiles",view.recipients,(target,record)=>profileCard(target,record),true);
+  }
   function messageInfo(node,m) {
     const info=document.createElement("details");info.className="message-info";
     info.append(text("summary","Message information"));
@@ -417,6 +468,12 @@
       add("Attachments",m.attachments.length);add("Reactions",m.reactions.length);add("Revisions",m.revisions.length);
       if(m.quote?.target_id)add("Quoted message ID",m.quote.target_id);
       if(m.event?.target_id)add("Event target ID",m.event.target_id);
+      if(m.audit) {
+        add("Source record kind",m.audit.source_kind);add("Source record ordinal",m.audit.record_ordinal);
+        add("Raw byte offset",m.audit.raw_offset);add("Raw byte length",m.audit.raw_length);
+        add("Revision path",m.audit.revision_path.join(".")||"Root");
+        add("Diagnostics",m.audit.diagnostics.join(", ")||"None");
+      }
     });
     node.append(info);
   }
@@ -424,7 +481,7 @@
     const node=document.createElement(revision?"div":"article");
     node.className=revision?"revision":"message"+(m.direction==="outgoing"?" outgoing":"");
     node.id=m.id;
-    node.append(text("div",sender(m.author_id),"sender"),text("div",stamp(m.sent),"time"));
+    node.append(text("div",m.variant==="adHocCall"?"Call-link history":sender(m.author_id),"sender"),text("div",stamp(m.sent),"time"));
     if(m.variant!=="standardMessage")node.append(text("div",m.variant,"variant"));
     if(m.interpretation==="incomplete")node.append(text("p","Partially interpreted record","warning"));
     if(m.quote) {
@@ -439,6 +496,7 @@
     if(m.body!==null)node.append(formattedBody(m.body,m.body_ranges));
     if(m.poll) {
       node.append(text("p",m.poll.question));
+      fieldList(node,{"Poll ended":m.poll.has_ended,"Multiple choices":m.poll.allow_multiple});
       const list=document.createElement("div");
       collection(list,"Poll options",m.poll.options.map((label,i)=>({label,votes:m.poll.votes[i]})),(host,option)=>{
         const entry=text("div",option.label,"poll-option");
@@ -447,7 +505,17 @@
       });node.append(list);
     }
     if(m.event) {
-      node.append(text("p",[m.event.type,m.event.call_type,m.event.direction,m.event.state,m.event.simple_type,m.event.duration_ms===undefined?null:m.event.duration_ms+" ms"].filter(Boolean).join(" · ")));
+      const eventCard=document.createElement("section");eventCard.className="event-card";
+      const titles={individualCall:"Individual call",groupCall:"Group call",adHocCall:"Call-link history",
+        groupChange:"Group change",expirationTimerChange:"Disappearing-message timer",profileChange:"Profile change",
+        threadMerge:"Conversation merged",sessionSwitchover:"Session changed",learnedProfileChange:"Profile information learned",
+        pollTerminate:"Poll ended",pinMessage:"Message pinned",adminDeletedMessage:"Administrator deleted message",
+        simpleUpdate:"System update"};
+      eventCard.append(text("h3",titles[m.event.type]||"Uninterpreted system event"));
+      eventCard.append(text("p",[m.event.type,m.event.call_type,m.event.direction,m.event.state,m.event.simple_type,m.event.duration_ms===undefined?null:m.event.duration_ms+" ms"].filter(Boolean).join(" · "),"variant"));
+      fieldList(eventCard,m.event.details);
+      for(const actor of m.event.participants||[])eventCard.append(text("p",actor.role+": "+sender(actor.recipient_id)));
+      node.append(eventCard);
       for(const [label,value] of [["Call started",m.event.started],["Call ended",m.event.ended]])if(value)node.append(text("p",label+": "+stamp(value),"variant"));
     }
     if(m.event&&m.event.target_status) {
@@ -457,7 +525,8 @@
       }else node.append(text("p","Event target unavailable","warning"));
     }
     if(m.event?.updates)collection(node,"Group updates",m.event.updates,(host,update)=>{
-      const details=text("div",update.type);
+      const details=text("div",update.type,"event-card");
+      fieldList(details,update.details);
       collection(details,"Participants",update.actors,(target,actor)=>target.append(text("div",actor.role+": "+sender(actor.recipient_id))));
       host.append(details);
     });
@@ -532,9 +601,10 @@
   el("summary").textContent=view.header.message_count+" messages · "+view.conversations.length+" conversations";
   el("apply").addEventListener("click",()=>filters());
   el("clear").addEventListener("click",()=>{for(const id of ["query","sender","from-date","to-date","kind"])el(id).value="";filters();});
-  el("conversation").addEventListener("change",()=>activeView==="messages"?filters():scanGallery());
+  el("conversation").addEventListener("change",()=>showView(activeView));
   el("show-messages").addEventListener("click",()=>showView("messages"));
   el("show-attachments").addEventListener("click",()=>showView("attachments"));
+  el("show-profiles").addEventListener("click",()=>showView("profiles"));
   el("attachment-type").addEventListener("change",()=>scanGallery());
   el("attachment-page-size").addEventListener("change",event=>{
     const size=Number(event.target.value);
@@ -551,6 +621,7 @@
     if(galleryReady&&Number.isInteger(value)&&value>=1&&value<=Math.max(1,Math.ceil(galleryTotal/galleryPageSize))){galleryPage=value-1;renderGallery();}
   });
   el("zone").addEventListener("change",()=>{
+    if(activeView==="profiles"){renderProfiles();return;}
     if(activeView!=="attachments")return;
     try{setZone();el("zone").setCustomValidity("");if(galleryReady)renderGallery();else scanGallery();}
     catch(error){el("zone").setCustomValidity("Use a valid IANA time zone");el("zone").reportValidity();}

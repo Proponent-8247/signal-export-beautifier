@@ -64,8 +64,11 @@ def search_entry(message, chunk, slot, labels):
             # Canonical JSON sorts mapping keys; producer and replay must index identically.
             values.extend(item["event"][key] for key in sorted(item["event"])
                           if isinstance(item["event"][key], str))
+            values.extend(str(v) for _,v in sorted(item["event"].get("details",{}).items()))
+            values.extend(labels.get(a["recipient_id"],"") for a in item["event"].get("participants",[]))
             for update in item["event"].get("updates", []):
                 values.append(update["type"])
+                values.extend(str(v) for _,v in sorted(update.get("details",{}).items()))
                 values.extend(labels.get(a["recipient_id"], "") for a in update["actors"])
         for attachment in item["attachments"]:
             values.append(attachment["label"])

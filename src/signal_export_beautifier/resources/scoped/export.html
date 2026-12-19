@@ -20,6 +20,7 @@
 <nav class="view-nav" aria-label="Archive views">
 <button id="show-messages" type="button" aria-pressed="true" aria-controls="message-panel">Messages</button>
 <button id="show-attachments" type="button" aria-pressed="false" aria-controls="attachment-panel">Media &amp; attachments</button>
+<button id="show-profiles" type="button" aria-pressed="false" aria-controls="profile-panel">Profiles &amp; membership</button>
 <label>Time zone<input id="zone" value="UTC" autocomplete="off"></label>
 </nav>
 <section id="message-panel" aria-label="Message history">
@@ -59,6 +60,9 @@
 <p id="attachment-results" role="status" aria-live="polite"></p>
 <nav aria-label="Attachment pages"><button id="attachment-previous" type="button">Previous</button><label>Page <input id="attachment-page" type="number" min="1" value="1"></label><button id="attachment-go" type="button">Go</button><button id="attachment-next" type="button">Next</button></nav>
 <section id="attachments" aria-label="Attachment results" class="attachment-list"></section>
+</section>
+<section id="profile-panel" aria-label="Conversation profiles and membership" hidden>
+<h2>Profiles &amp; membership</h2><div id="profile-content"></div>
 </section>
 </main>
 </div>
