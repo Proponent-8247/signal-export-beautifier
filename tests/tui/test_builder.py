@@ -1,6 +1,7 @@
 """Installed optional builder acceptance; no real private data."""
 import asyncio
 import io
+from hashlib import sha256
 import json
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -17,6 +18,7 @@ from signal_export_beautifier.tui import create_app, _local_label, _picker_direc
 from signal_export_beautifier.securefs import SecureRoot
 from signal_export_beautifier.pathrules import UnsafePathError
 from signal_export_beautifier.generation import build_archive, verify_current
+from signal_export_beautifier.manifest import wire
 from signal_export_beautifier.verify_derivative import verify_derivative
 
 
@@ -142,6 +144,47 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"picker-use")
             await self.press(app,pilot,"verify-view")
             self.assertIn("Verified: verify-view",app.status_message)
+
+    async def test_plan_replaces_incompatible_archive_path_not_data(self):
+        fixture(self.source)
+        generation,_=build_archive(self.source,self.archive)
+        pointer_path=self.archive/"CURRENT"
+        manifest_path=self.archive/"generations"/generation/"manifest.json"
+        manifest=json.loads(manifest_path.read_bytes())
+        manifest["application"]="v0.0.0"
+        old_manifest=wire(manifest)
+        manifest_path.write_bytes(old_manifest)
+        pointer=json.loads(pointer_path.read_bytes())
+        pointer["manifest_sha256"]=sha256(old_manifest).hexdigest()
+        old_pointer=wire(pointer)
+        pointer_path.write_bytes(old_pointer)
+        # A new export may have changed records and missing local metadata.
+        (self.source/"metadata.json").write_bytes(b'{}')
+        main=self.source/"main.jsonl"
+        main.write_bytes(main.read_bytes().replace(b"selected synthetic body",b"new synthetic body"))
+        app=create_app()
+        async with app.run_test(size=(110,45)) as pilot:
+            app.query_one("#workflow",Select).value="archive"
+            await pilot.pause()
+            self.set_paths(app)
+            await self.press(app,pilot,"plan")
+            fresh=Path(app.query_one("#archive",Input).value)
+            self.assertNotEqual(fresh,self.archive)
+            self.assertEqual(fresh.parent,self.archive.parent)
+            self.assertFalse(fresh.exists())
+            self.assertEqual(app.plan[1],str(fresh))
+            self.assertIn("Prior archive retained",app.status_message)
+            await self.press(app,pilot,"build")
+            self.assertFalse(fresh.exists())
+            app.query_one("#best",Checkbox).value=True
+            await self.press(app,pilot,"build")
+            self.assertEqual(verify_current(fresh).status,"valid-incomplete")
+            await self.press(app,pilot,"list")
+            await self.press(app,pilot,"all")
+            await self.press(app,pilot,"export")
+            self.assertEqual(verify_derivative(self.view).status,"valid-incomplete")
+        self.assertEqual(pointer_path.read_bytes(),old_pointer)
+        self.assertEqual(manifest_path.read_bytes(),old_manifest)
 
     async def test_role_picker_and_failed_output_keep_selection(self):
         fixture(self.source)

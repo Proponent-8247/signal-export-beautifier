@@ -1,5 +1,6 @@
 import contextlib
 import io
+from hashlib import sha256
 import json
 from pathlib import Path
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from signal_export_beautifier.cli import main
+from signal_export_beautifier.manifest import wire
 from test_generation import fixture
 
 
@@ -129,6 +131,32 @@ class CliTests(unittest.TestCase):
             self.assertTrue(planned["output_adjusted"])
             self.assertEqual(list(self.view.iterdir()),[])
         self.assertEqual((self.archive/"unrelated").read_bytes(),b"keep")
+
+    def test_incompatible_archive_refused_before_source_hashing(self):
+        fixture(self.source)
+        code,built,_=self.call("build","-i",self.source,"-o",self.archive)
+        self.assertEqual(code,0)
+        pointer_path=self.archive/"CURRENT"
+        pointer=json.loads(pointer_path.read_bytes())
+        manifest_path=self.archive/"generations"/built["generation"]/"manifest.json"
+        manifest=json.loads(manifest_path.read_bytes())
+        manifest["application"]="v0.0.0"
+        raw=wire(manifest)
+        manifest_path.write_bytes(raw)
+        pointer["manifest_sha256"]=sha256(raw).hexdigest()
+        pointer_path.write_bytes(wire(pointer))
+        old_pointer=pointer_path.read_bytes()
+        with patch("signal_export_beautifier.cli.snapshot",side_effect=AssertionError("must not hash")), \
+                patch("signal_export_beautifier.generation.snapshot",side_effect=AssertionError("must not hash")):
+            for command,flags in (("preflight",["--archive"]),("plan",[]),("build",[])):
+                code,_,stderr=self.call(command,"-i",self.source,"-o",self.archive,"--troubleshoot",*flags)
+                self.assertEqual(code,1)
+                self.assertIn("Diagnostic: unsupported-format",stderr)
+            manifest_path.write_bytes(raw+b" ")
+            code,_,stderr=self.call("plan","-i",self.source,"-o",self.archive,"--troubleshoot")
+            self.assertEqual(code,1)
+            self.assertIn("Diagnostic: verification-failed",stderr)
+        self.assertEqual(pointer_path.read_bytes(),old_pointer)
 
     def test_existing_output_parent_and_prior_view_are_preserved(self):
         fixture(self.source)

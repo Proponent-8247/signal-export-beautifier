@@ -15,6 +15,7 @@ from uuid import uuid4
 from .acquisition import DEFAULT_WORKERS, parse_workers, worker_count
 from .canonical import SourceChangedError
 from .derivative import _reject_source_ancestors, resolve_output_destination
+from .generation import resolve_archive_destination
 from .diagnostics import FAILURES, PHASES, failure_code, parse_activity, activity_description, result_lines
 from .pathrules import portable_component
 from .private_workspace import PrivateDirectory, SessionArchive
@@ -104,6 +105,11 @@ def _picker_existing_folder(path,role):
     if role=="archive":
         return "Choose a new or empty private archive folder, or an initialized archive. Not the original or finished output."
     return "Choose the original Signal export containing metadata.json and main.jsonl."
+
+
+def _plan_archive_path(source, archive):
+    with SecureRoot(Path(source)) as root:
+        return str(resolve_archive_destination(root, Path(archive)))
 
 
 def _prepare_workspace(source,view):
@@ -572,7 +578,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                         yield Button("Plan (read-only)",id="plan")
                         yield Button("Build private archive",id="build",variant="primary")
                         yield Button("Load conversations",id="list")
-                    yield Static("Plan: inspect without writing. Build: preserve and verify. Load: list conversations from the archive.", classes="note", markup=False)
+                    yield Static("Plan: inspect without writing. An incompatible prior archive receives a fresh sibling path. Build: preserve and verify. Load: list conversations from the archive.", classes="note", markup=False)
                     yield Checkbox("Original source unavailable or unknown (detached archive)",id="detached")
                     yield Static("Detached: only if the original location is unknown/unavailable.", classes="note", markup=False)
                     with Grid(classes="buttons"):
@@ -1039,6 +1045,13 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                         if action=="quit":
                             self.exit()
                     return
+                adjusted_archive=False
+                if action=="plan":
+                    resolved=await asyncio.to_thread(_plan_archive_path,*state)
+                    if resolved!=state[1]:
+                        adjusted_archive=True
+                        state=(state[0],resolved)
+                        args=["plan","-i",state[0],"-o",resolved]
                 code,result=await self.execute_cli(args,selection)
                 if code not in {0,3} or result is None:
                     self.status(self.explain_failure("Operation refused or failed. Exit "+str(code)+"."))
@@ -1055,9 +1068,14 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                         self.status("New finished-output path passed; no files written." if action=="preflight-view" else
                                     "Working destination preflight passed; no files written.")
                 elif action=="plan":
+                    if adjusted_archive:
+                        self.query_one("#archive",Input).value=state[1]
+                        self.listing=None
+                        self.query_one("#chats",SelectionList).clear_options()
                     self.plan=(*state,result["source_sha256"],code==3)
-                    self.status(f'Plan ready: {result["files"]} files, {result["bytes"]} bytes. '
-                                +("Incomplete interpretation; best effort required." if code==3 else "No writes; review then Build."))
+                    self.status(("Prior archive retained; new archive path shown above. " if adjusted_archive else "")
+                                + f'Plan ready: {result["files"]} files, {result["bytes"]} bytes. '
+                                +("Incomplete interpretation; enable Best effort before Build." if code==3 else "No writes; review then Build."))
                 elif action=="list":
                     self.load_listing(result,state,code)
                 elif action=="recover":

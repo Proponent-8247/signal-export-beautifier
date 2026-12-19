@@ -10,8 +10,8 @@ from uuid import uuid4
 from .acquisition import copy_inventory_file, snapshot, stream_digest, verify_snapshot, map_files, FileActivity
 from .canonical import CanonicalReader, InventoryEntry
 from .inventory_media import InventoryMedia, attachments, object_signatures
-from .manifest import (FORMAT_BYTES, HEX32, InvalidArchive, digest_string, make_manifest,
-                       parse_pointer, preservation_cache_key, require, wire)
+from .manifest import (FORMAT_BYTES, HEX32, InvalidArchive, UnsupportedArchive, digest_string, make_manifest,
+                       parse_manifest, parse_pointer, preservation_cache_key, require, wire)
 from .private_workspace import PrivateDirectory, publish_directory, _check_destination_parent
 from .relationships import RelationshipIndex
 from .securefs import SecureRoot, preflight_destination
@@ -74,10 +74,25 @@ def preflight_archive_destination(source, destination):
                         with root.subdirectory("generations") as generations, generations.subdirectory(pointer["generation"]) as current:
                             require(set(current.root.listdir())=={"manifest.json","canonical.jsonl","media.jsonl","objects"},
                                     "invalid archive directory layout")
+                            raw = _read(current, "manifest.json")
+                            require(sha256(raw).hexdigest() == pointer["manifest_sha256"],
+                                    "trusted manifest digest mismatch")
+                            parse_manifest(raw)
         except FileNotFoundError:
             # Missing leaf is permitted, but not a missing entry in an existing archive.
             if destination.name.casefold() in {name.casefold() for name in parent.listdir()}:
                 raise InvalidArchive("invalid archive directory layout") from None
+
+
+def resolve_archive_destination(source, destination):
+    """Plan a fresh sibling only for a recognized incompatible archive."""
+    destination = Path(destination)
+    try:
+        preflight_archive_destination(source, destination)
+    except UnsupportedArchive:
+        destination = destination.parent / ("signal-archive-" + uuid4().hex)
+        preflight_archive_destination(source, destination)
+    return destination
 
 
 @contextmanager
@@ -111,6 +126,8 @@ def _verified_pointer(root, *, multithreading=True, activity=None):
         return None
     result = verify_generation(root.path / "generations" / pointer["generation"],
                                expected_sha256=pointer["manifest_sha256"],multithreading=multithreading,activity=activity)
+    if result.status == "unsupported":
+        raise UnsupportedArchive("unsupported archive contract")
     require(result.valid, "current generation is invalid")
     return pointer
 
@@ -207,6 +224,8 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                     if previous is not None:
                         current = verify_generation(root.path / "generations" / previous["generation"],
                                                     expected_sha256=previous["manifest_sha256"],multithreading=multithreading,activity=activity)
+                        if current.status == "unsupported":
+                            raise UnsupportedArchive("unsupported archive contract")
                         require(current.valid, "current generation is invalid")
                     fault("previous-verified")
                     if reuse_verified and previous is not None and current.manifest["cache_key"] == preservation_cache_key(inventory.sha256):
