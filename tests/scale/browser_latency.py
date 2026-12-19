@@ -71,12 +71,15 @@ def measure(view,count,media_bytes):
                         raise AssertionError("Gallery count did not match the scale fixture")
                     gallery_ms=(time.perf_counter()-gallery_start)*1000
                     gallery_rows=cards.count()
+                    page.locator("#attachment-page-size").select_option("500")
+                    wait_rows(cards,min(500,expected_attachments))
+                    gallery_selected_rows=cards.count()
                     if expected_attachments:
                         cards.first.get_by_role("button",name="Jump to message").click()
                         wait_rows(rows,100,"Synthetic record 000000000")
                     result={"engine":engine,"version":browser.version,"samples":len(search),
                             "startup_ms":startup,"search_p95_ms":p95(search),
                             "page_p95_ms":p95(page_times),"max_message_rows":max_rows,
-                            "page_errors":len(errors),"gallery_ms":gallery_ms,"gallery_rows":gallery_rows}
-                    result["within_limits"]=result["search_p95_ms"]<=1000 and result["page_p95_ms"]<=500 and max_rows<=500 and gallery_rows<=100 and not errors
+                            "page_errors":len(errors),"gallery_ms":gallery_ms,"gallery_rows":gallery_rows,"gallery_selected_rows":gallery_selected_rows}
+                    result["within_limits"]=result["search_p95_ms"]<=1000 and result["page_p95_ms"]<=500 and max_rows<=500 and gallery_rows<=100 and gallery_selected_rows<=500 and not errors
                     yield result

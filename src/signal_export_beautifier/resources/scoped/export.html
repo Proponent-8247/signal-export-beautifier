@@ -37,6 +37,7 @@
 <section id="attachment-panel" aria-label="Media and attachments" hidden>
 <h2>Media &amp; attachments</h2>
 <p id="attachment-notice"></p>
+<section class="filters" aria-label="Attachment filters">
 <label>Attachment type<select id="attachment-type">
 <option value="">All attachments</option>
 <option value="img">Images</option>
@@ -45,6 +46,14 @@
 <option value="file">Other files (download only)</option>
 <option value="unavailable">Excluded or unavailable</option>
 </select></label>
+<label>Cards per page<select id="attachment-page-size">
+<option value="25">25</option>
+<option value="50">50</option>
+<option value="100" selected>100</option>
+<option value="250">250</option>
+<option value="500">500</option>
+</select></label>
+</section>
 <p id="attachment-results" role="status" aria-live="polite"></p>
 <nav aria-label="Attachment pages"><button id="attachment-previous" type="button">Previous</button><label>Page <input id="attachment-page" type="number" min="1" value="1"></label><button id="attachment-go" type="button">Go</button><button id="attachment-next" type="button">Next</button></nav>
 <section id="attachments" aria-label="Attachment results" class="attachment-list"></section>

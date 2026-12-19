@@ -15,7 +15,7 @@
   const cache = new Map();
   let loadQueue = Promise.resolve();
   let matches = [], page = 0, epoch = 0, formatter, dayFormatter, closeHistory = null, closePreview = null;
-  let activeView="messages", galleryGroups=[], galleryTotal=0, galleryPage=0, galleryReady=false;
+  let activeView="messages", galleryGroups=[], galleryTotal=0, galleryPage=0, galleryReady=false, galleryPageSize=100;
   const text = (tag, value, cls) => {
     const node = document.createElement(tag);
     node.textContent = value == null ? "" : String(value);
@@ -154,21 +154,26 @@
     return card;
   }
   function galleryNav() {
-    const pages=Math.max(1,Math.ceil(galleryTotal/pageSize));
+    const pages=Math.max(1,Math.ceil(galleryTotal/galleryPageSize));
     el("attachment-previous").disabled=!galleryReady||galleryPage===0;
     el("attachment-next").disabled=!galleryReady||galleryPage+1>=pages;
     el("attachment-go").disabled=!galleryReady;
     el("attachment-page").disabled=!galleryReady;
     el("attachment-page").max=pages;
     el("attachment-page").value=galleryPage+1;
-    if(galleryReady)el("attachment-results").textContent=galleryTotal+" matching attachments · Page "+(galleryPage+1)+" of "+pages;
+    if(galleryReady) {
+      const first=galleryTotal?galleryPage*galleryPageSize+1:0;
+      const last=Math.min((galleryPage+1)*galleryPageSize,galleryTotal);
+      el("attachment-results").textContent=galleryTotal+" matching attachments · Page "+(galleryPage+1)+" of "+pages+
+        " · Showing "+first+"–"+last+" of "+galleryTotal;
+    }
   }
   async function renderGallery() {
     const token=++epoch;
     if(closePreview)closePreview();
     attachments.replaceChildren();
     galleryNav();
-    const first=galleryPage*pageSize,last=Math.min(first+pageSize,galleryTotal);
+    const first=galleryPage*galleryPageSize,last=Math.min(first+galleryPageSize,galleryTotal);
     const kind=el("attachment-type").value;
     const fragment=document.createDocumentFragment();
     try {
@@ -433,11 +438,19 @@
   el("show-messages").addEventListener("click",()=>showView("messages"));
   el("show-attachments").addEventListener("click",()=>showView("attachments"));
   el("attachment-type").addEventListener("change",()=>scanGallery());
+  el("attachment-page-size").addEventListener("change",event=>{
+    const size=Number(event.target.value);
+    if(![25,50,100,250,500].includes(size)){event.target.value=String(galleryPageSize);return;}
+    if(size===galleryPageSize)return;
+    galleryPage=Math.floor(galleryPage*galleryPageSize/size);
+    galleryPageSize=size;
+    if(galleryReady)renderGallery();
+  });
   el("attachment-previous").addEventListener("click",()=>{if(galleryReady&&galleryPage>0){galleryPage--;renderGallery();}});
-  el("attachment-next").addEventListener("click",()=>{if(galleryReady&&(galleryPage+1)*pageSize<galleryTotal){galleryPage++;renderGallery();}});
+  el("attachment-next").addEventListener("click",()=>{if(galleryReady&&(galleryPage+1)*galleryPageSize<galleryTotal){galleryPage++;renderGallery();}});
   el("attachment-go").addEventListener("click",()=>{
     const value=Number(el("attachment-page").value);
-    if(galleryReady&&Number.isInteger(value)&&value>=1&&value<=Math.max(1,Math.ceil(galleryTotal/pageSize))){galleryPage=value-1;renderGallery();}
+    if(galleryReady&&Number.isInteger(value)&&value>=1&&value<=Math.max(1,Math.ceil(galleryTotal/galleryPageSize))){galleryPage=value-1;renderGallery();}
   });
   el("zone").addEventListener("change",()=>{
     if(activeView!=="attachments")return;
