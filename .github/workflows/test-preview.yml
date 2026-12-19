@@ -1,4 +1,4 @@
-name: Draft dev32 testing archive
+name: Draft dev33 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: d9b9775e49a83141d2188f0a9d5017a5738503d5
-      TAG: v1.0.0.dev32-test
-      ROOT: signal-export-beautifier-1.0.0.dev32
+      CANDIDATE: 84ea2041fff678405504d9f3aeb42356cffe755c
+      TAG: v1.0.0.dev33-test
+      ROOT: signal-export-beautifier-1.0.0.dev33
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: d9b9775e49a83141d2188f0a9d5017a5738503d5
+          ref: 84ea2041fff678405504d9f3aeb42356cffe755c
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev32 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Adds live progress, measured source bytes/files and copied bytes/objects, and -troubleshoot/--troubleshoot launch mode with a private local diagnostic report. The dev29 Linux Python 3.13 picker loading timeout recurred; dev32 adds bounded picker reads and diagnostics, not a certified root-cause fix. Exact candidate tests and independent acceptance are pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
+            --draft --prerelease --title "v1.0.0.dev33 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes progress, measured I/O and private troubleshooting reports plus bounded picker reads, sanitized CLI path errors, robust stderr drainage, interpreter-identity checks and stricter temporary archive cleanup. Exact candidate regression tests and independent acceptance are pending; the intermittent picker root cause is not certified. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
