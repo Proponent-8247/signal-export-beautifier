@@ -11,11 +11,11 @@ ROOT=Path(__file__).resolve().parents[2]
 VERSION=tomllib.loads((ROOT/"pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 
-def start(target):
+def start(target,env=None):
     prefix=["cmd.exe","/d","/c","start.cmd"] if os.name=="nt" else ["sh","start.sh"]
     # Relative wrapper path is safe even if the checkout is under a directory with spaces.
     return subprocess.run([*prefix,"--env-dir",str(target),"--check"],cwd=ROOT,
-                          capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=240)
+                          capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=240,env=env)
 
 
 def require(result,success):
@@ -49,6 +49,18 @@ def main():
     assert "Initializing local environment" not in result.stdout
     assert "v"+VERSION in result.stdout
     assert marker.read_bytes()==original
+    # Reject broken imports even when distribution metadata and marker survive.
+    py=target/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+    module=Path(subprocess.check_output([str(py),"-I","-c","import textual;print(textual.__path__[0])"],text=True).strip())
+    renamed=module.with_name("textual-disabled")
+    module.rename(renamed)
+    try:
+        require(start(target),False)
+        assert marker.read_bytes()==original
+    finally:
+        renamed.rename(module)
+    require(start(target,env={**os.environ,"SEB_PYTHON":str(py)}),True)
+    require(start(target,env={**os.environ,"SEB_PYTHON":str(target/"nonexistent-python")}),False)
     stale=json.loads(original)
     stale["fingerprint"]="0"*64
     altered=json.dumps(stale).encode("utf-8")

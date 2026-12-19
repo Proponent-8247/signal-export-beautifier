@@ -85,10 +85,10 @@
     ["mp3","audio"], ["ogg","audio"], ["wav","audio"],
     ["iso-base-media","video"], ["ebml","video"]
   ]);
-  function preview(parent, attachment, url, tag) {
+  function preview(parent, attachment, url, tag, imageOffset=null) {
     const button=text("button","Preview "+attachment.label);
     button.type="button";
-    button.setAttribute("aria-expanded","false");
+    button.setAttribute("aria-expanded","false");button.dataset.preview="";
     const panel=document.createElement("div");
     panel.className="media-preview";
     panel.setAttribute("aria-live","polite");
@@ -123,18 +123,40 @@
       button.textContent="Close preview";
       button.setAttribute("aria-expanded","true");
       panel.replaceChildren(element);
+      if(tag==="img") {
+        const nav=document.createElement("nav");nav.setAttribute("aria-label","Image preview controls");
+        const zoom=text("button","Actual size");zoom.type="button";
+        zoom.addEventListener("click",()=>{
+          const full=element.classList.toggle("actual-size");zoom.textContent=full?"Fit image":"Actual size";
+        });
+        nav.append(zoom);
+        if(imageOffset!==null) {
+          const prev=text("button","Previous image"),next=text("button","Next image");prev.type=next.type="button";
+          prev.disabled=imageOffset===0;next.disabled=imageOffset+1>=galleryTotal;
+          prev.addEventListener("click",()=>openGalleryImage(imageOffset-1));
+          next.addEventListener("click",()=>openGalleryImage(imageOffset+1));
+          nav.append(prev,text("span","Image "+(imageOffset+1)+" of "+galleryTotal,"variant"),next);
+        }
+        panel.append(nav);
+      }
       element.src=url;
+    });
+    panel.addEventListener("keydown",event=>{
+      if(event.key==="Escape"){reset();button.focus();event.preventDefault();}
+      if(imageOffset!==null&&closePreview===reset&&["ArrowLeft","ArrowRight"].includes(event.key)){
+        event.preventDefault();openGalleryImage(imageOffset+(event.key==="ArrowLeft"?-1:1));
+      }
     });
     parent.append(button,panel);
   }
-  function download(parent,attachment) {
+  function download(parent,attachment,imageOffset=null) {
     const blob=attachment.blob;
     if(attachment.state==="resolved"&&blob&&typeof blob.sha256==="string"&&/^[0-9a-f]{64}$/.test(blob.sha256)) {
       const link=text("a",attachment.label+" ("+blob.size+" bytes; download)");
       link.href="media/"+blob.sha256+".bin"; link.download=blob.sha256+".bin";
       parent.append(link,text("br",""));
       const tag=previewTags.get(blob.signature);
-      if(tag)preview(parent,attachment,link.getAttribute("href"),tag);
+      if(tag)preview(parent,attachment,link.getAttribute("href"),tag,imageOffset);
     } else parent.append(text("p",attachment.label+" — "+attachment.state,"time"));
   }
   function attachmentKind(a) {
@@ -150,7 +172,7 @@
       for(let i=message.revisions.length-1;i>=0;i--)pending.push(message.revisions[i]);
     }
   }
-  function attachmentCard(entry,parent) {
+  function attachmentCard(entry,parent,imageOffset=null) {
     const {message:m,attachment:a}=entry;
     const card=text("article","","attachment-card");
     card.append(text("h3",a.label),
@@ -158,7 +180,7 @@
       text("p",sender(m.author_id)+" · "+stamp(m.sent),"time"));
     if(m.id!==parent.id)card.append(text("p","From revision history","variant"));
     if(a.state==="resolved"&&a.blob)card.append(text("p",a.blob.signature+" · "+a.blob.size+" bytes","variant"));
-    download(card,a);
+    download(card,a,imageOffset);
     const button=text("button","Jump to message");button.type="button";
     button.addEventListener("click",()=>jump(m.id));
     card.append(button);
@@ -179,7 +201,11 @@
         " · Showing "+first+"–"+last+" of "+galleryTotal;
     }
   }
-  async function renderGallery() {
+  function openGalleryImage(offset) {
+    if(!galleryReady||el("attachment-type").value!=="img"||offset<0||offset>=galleryTotal)return;
+    galleryPage=Math.floor(offset/galleryPageSize);renderGallery(offset);
+  }
+  async function renderGallery(openImage=null) {
     const token=++epoch;
     if(closePreview)closePreview();
     attachments.replaceChildren();
@@ -200,7 +226,7 @@
         let offset=group.start;
         for(const entry of attachmentEntries(root,kind)) {
           if(offset>=last)break;
-          if(offset>=first)fragment.append(attachmentCard(entry,group.row));
+          if(offset>=first)fragment.append(attachmentCard(entry,group.row,kind==="img"?offset:null));
           offset++;
         }
       }
@@ -208,6 +234,10 @@
       if(fragment.childElementCount!==last-first)throw Error("Attachment count mismatch");
       if(!galleryTotal)fragment.append(text("p","No attachments match this selection."));
       attachments.replaceChildren(fragment);
+      if(openImage!==null){
+        const button=attachments.children[openImage-first]?.querySelector("button[data-preview]");
+        if(button){button.click();button.scrollIntoView({block:"center"});button.focus();}
+      }
     } catch(error) {
       if(token===epoch)attachments.replaceChildren(text("p","Unable to load a verified attachment page.","warning"));
     }

@@ -52,6 +52,8 @@ def check_installed(python,config):
           "assert sys.prefix!=sys.base_prefix;"
           "assert all(m.version(k)==v for k,v in expected.items()),'installed versions differ'")
     subprocess.run([str(python),"-I","-c",code,json.dumps(config["versions"])],check=True)
+    if not config["cli_only"]:
+        subprocess.run([str(python),"-I","-c","from signal_export_beautifier.tui import create_app; create_app()"],check=True)
 
 
 def main():
@@ -63,7 +65,7 @@ def main():
     args=parser.parse_args()
     if args.launch and args.cli_only or args.check and not args.launch:
         parser.error("--launch requires the builder environment; --check requires --launch")
-    if not (3,11)<=sys.version_info[:2]<(3,15) or sys.platform not in {"linux","win32"}:
+    if sys.implementation.name!="cpython" or not (3,11)<=sys.version_info[:2]<(3,15) or sys.platform not in {"linux","win32"}:
         parser.error("CPython 3.11–3.14 on Linux or Windows is required")
     target=args.env_dir.expanduser().absolute()
     python=target/("Scripts/python.exe" if os.name=="nt" else "bin/python")
