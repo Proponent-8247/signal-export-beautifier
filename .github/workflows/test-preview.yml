@@ -1,0 +1,78 @@
+name: Draft dev23 testing archive
+on:
+  push:
+    branches: [verify/dev23-test-release]
+    paths: ['.github/workflows/test-preview.yml']
+permissions: {}
+jobs:
+  package:
+    if: github.repository == 'Proponent-8247/signal-export-beautifier' && github.ref == 'refs/heads/verify/dev23-test-release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      CANDIDATE: dc4a7f30b6cce53280db0eafb091f63d86f53107
+      TAG: v1.0.0.dev23-test
+      ROOT: signal-export-beautifier-1.0.0.dev23
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          ref: dc4a7f30b6cce53280db0eafb091f63d86f53107
+          persist-credentials: false
+      - name: Package and verify exact source files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          out="$RUNNER_TEMP/test-preview"
+          mkdir "$out"
+          paths=(LICENSE README.md pyproject.toml MANIFEST.in signal-export-beautifier.py requirements-build.lock requirements-tui.lock init_env.py start.sh start.cmd src/signal_export_beautifier)
+          git archive --format=tar --prefix="$ROOT/" "$CANDIDATE" -- "${paths[@]}" > "$out/$ROOT.tar"
+          python3 -I - "$CANDIDATE" "$ROOT" "$out/$ROOT.tar" "${paths[@]}" <<'PY'
+          import subprocess
+          import sys
+          import tarfile
+
+          commit, root, archive, *paths = sys.argv[1:]
+          entries = subprocess.check_output(["git", "ls-tree", "-rz", commit, "--", *paths])
+          expected = {}
+          for entry in entries.split(b"\0"):
+              if not entry:
+                  continue
+              meta, path = entry.split(b"\t", 1)
+              mode, kind, oid = meta.decode().split()
+              assert kind == "blob" and mode in {"100644", "100755"}
+              expected[f"{root}/{path.decode()}"] = (mode, oid)
+          seen = set()
+          with tarfile.open(archive) as tar:
+              for member in tar:
+                  if member.isdir():
+                      assert member.name == root or member.name.startswith(root + "/")
+                      assert ".." not in member.name.split("/")
+                      continue
+                  assert member.isfile() and member.name in expected and member.name not in seen
+                  mode, oid = expected[member.name]
+                  assert member.mode & 0o777 == int(mode, 8) & 0o777
+                  assert tar.extractfile(member).read() == subprocess.check_output(["git", "cat-file", "blob", oid])
+                  seen.add(member.name)
+          assert seen == set(expected)
+          print(f"Verified {len(seen)} exact candidate files and their modes.")
+          PY
+          zstd -q -19 --check "$out/$ROOT.tar" -o "$out/$ROOT.tar.zst"
+          zstd -t "$out/$ROOT.tar.zst"
+          zstd -dc "$out/$ROOT.tar.zst" | cmp - "$out/$ROOT.tar"
+          cd "$out"
+          sha256sum "$ROOT.tar.zst" | tee "$ROOT.tar.zst.sha256"
+      - name: Create owner-only draft testing prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/test-preview"
+          gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
+            --draft --prerelease --title "v1.0.0.dev23 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. All six candidate CI workflows passed; independent acceptance and production publication remain pending. Use synthetic exports only. No change to main or dev."
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
