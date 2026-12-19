@@ -71,6 +71,7 @@ class EventAndPollTests(unittest.TestCase):
             conversation_ids=(resolved[3].payload["entity_id"],)),source_complete=True)
         message=list(projection.messages())[0]
         self.assertNotIn("actor-secret-1",str(message))
+        self.assertEqual(message["event"]["updates"][0]["details"],{"deleteData":False})
         self.assertEqual(message["event"]["updates"][0]["actors"],[
             {"role":"removerAci","recipient_id":"recipient-2"},
             {"role":"removedAci","recipient_id":"recipient-3"}])
@@ -111,6 +112,7 @@ class EventAndPollTests(unittest.TestCase):
         messages=list(projection.messages())
         self.assertEqual(messages[-1]["event"]["target_id"],messages[0]["id"])
         self.assertEqual(messages[-2]["event"]["target_id"],messages[0]["id"])
+        self.assertEqual(messages[-1]["event"]["details"],{"question":"Question"})
         reader,records=scan(base+frame(self.poll())+close)
         event=RelationshipIndex.build(reader.namespace,records).resolve(records[-1])
         self.assertEqual(event.disposition,"unsupported")

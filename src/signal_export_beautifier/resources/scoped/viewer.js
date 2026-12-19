@@ -495,6 +495,10 @@
         if(value){add(label,stamp(value));if(value.utc_ms!==null)add(label+" (UTC milliseconds)",value.utc_ms);}
       }
       if(m.body_completeness)add("Body completeness",m.body_completeness);
+      if(m.pin_details) {
+        add("Pinned at",stamp(m.pin_details.pinned));
+        add("Pin expires",m.pin_details.never_expires===true?"Never":stamp(m.pin_details.expires));
+      }
       add("Attachments",m.attachments.length);add("Reactions",m.reactions.length);add("Revisions",m.revisions.length);
       if(m.quote?.target_id)add("Quoted message ID",m.quote.target_id);
       if(m.event?.target_id)add("Event target ID",m.event.target_id);
@@ -523,6 +527,7 @@
       }
       node.append(q);
     }
+    if(m.pin_details)node.append(text("p","Pinned message · "+stamp(m.pin_details.pinned),"variant"));
     if(m.body_completeness==="long-text-unavailable")node.append(text("p","Full text was not available; showing exported inline text only.","warning"));
     if(m.body!==null)node.append(formattedBody(m.body,m.body_ranges));
     if(m.poll) {

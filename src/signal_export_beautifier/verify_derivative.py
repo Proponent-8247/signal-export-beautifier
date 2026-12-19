@@ -17,7 +17,7 @@ from .manifest import (InvalidArchive, UnsupportedArchive, digest_string, keys, 
                        parse_wire, read_rows, require, wire)
 from .private_workspace import PrivateDirectory
 from .projection import (PRIVATE_PROFILE_FIELDS, PRIVATE_CHAT_FIELDS, GROUP_DETAIL_FIELDS,
-                         EVENT_DETAIL_FIELDS, PRIVATE_EVENT_DETAIL_FIELDS)
+                         EVENT_DETAIL_FIELDS, PRIVATE_EVENT_DETAIL_FIELDS, KNOWN_VARIANTS, EVENT_TYPES)
 from .verify_archive import Verification
 from .verified_media import identify_signature
 
@@ -27,7 +27,7 @@ _HEADER = {"schema","policy","mode","complete","conversation_count","message_cou
            "media_included","owner_hidden","literal_redaction","warnings","notices"}
 _MESSAGE = {"id","conversation_id","author_id","sent","direction","variant","body","body_ranges",
             "reactions","attachments","revisions","quote"}
-_OPTIONAL = {"interpretation","received","server_sent","poll","event","delivery","audit","body_completeness"}
+_OPTIONAL = {"interpretation","received","server_sent","poll","event","delivery","audit","body_completeness","pin_details"}
 _STATES = {"known","missing","invalid","ambiguous"}
 
 
@@ -120,7 +120,7 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, p
     require(row["author_id"] is None or row["author_id"] in recipients, "unknown projected author")
     _time(row["sent"])
     require(row["direction"] in {None,"incoming","outgoing","directionless"} and
-            _string(row["variant"]) and (row["body"] is None or _string(row["body"])), "invalid message")
+            row["variant"] in KNOWN_VARIANTS|{"unsupported"} and (row["body"] is None or _string(row["body"])), "invalid message")
     if row["variant"]=="adHocCall":
         require(not nested and row["author_id"] is None and row["direction"] is None
                 and row["body"] is None and not any(row[k] for k in ("body_ranges","reactions","attachments","revisions","quote"))
@@ -148,8 +148,16 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, p
     if header["complete"]:
         require(nested or row["interpretation"]=="complete", "complete derivative contains incomplete message")
         require(row["author_id"] is not None or row["variant"]=="adHocCall", "complete derivative contains unresolved author")
+        require(row["variant"]!="unsupported" and row["sent"]["status"]=="known", "complete derivative contains unsupported message or timestamp")
+        require(not row.get("audit",{}).get("diagnostics"),"complete derivative contains source diagnostics")
     for key in ("body_ranges","reactions","attachments","revisions"):
         require(isinstance(row[key], list), "invalid message array")
+    if "pin_details" in row:
+        pin=row["pin_details"];keys(pin,{"pinned","expires","never_expires"})
+        _time(pin["pinned"]);_time(pin["expires"])
+        require(pin["never_expires"] is None or type(pin["never_expires"]) is bool,"invalid pin expiration")
+        require(pin["never_expires"] is None or pin["expires"]["status"]=="missing","conflicting pin expiry")
+        require(not header["complete"] or pin["pinned"]["status"]=="known","complete derivative contains invalid pin time")
     for r in row["body_ranges"]:
         keys(r,{"start","length","style"})
         require(nonnegative(r["start"]) and nonnegative(r["length"]) and
@@ -199,6 +207,7 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, p
                 keys(vote,{"recipient_id","count"})
                 require(vote["recipient_id"] is None or vote["recipient_id"] in recipients,"unknown poll voter")
                 require(vote["count"] is None or (nonnegative(vote["count"]) and vote["count"]<=2**32-1),"invalid vote count")
+                require(not header["complete"] or (vote["recipient_id"] is not None and vote["count"] is not None),"complete derivative contains unresolved poll vote")
     if "body_completeness" in row:
         require(row["body_completeness"] in {"full-long-text","long-text-unavailable"},"invalid body completeness")
         if row["body_completeness"]=="full-long-text":
@@ -208,7 +217,8 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, p
     if "event" in row:
         e=row["event"]
         require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state","call_type","simple_type","duration_ms","updates","target_id","target_status","details","participants"}
-                and _string(e["type"]), "invalid event")
+                and e["type"] in EVENT_TYPES|{"unsupported"}, "invalid event")
+        require(not header["complete"] or e["type"]!="unsupported","complete derivative contains unsupported event")
         for k in ("started","ended"):
             if k in e:_time(e[k])
         for k in ("direction","state","call_type","simple_type"):
@@ -240,6 +250,8 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, p
             require(e["type"]=="groupChange" and isinstance(e["updates"],list),"invalid group updates")
             for update in e["updates"]:
                 keys(update,{"type","actors","details"})
+                require(update["type"] in GROUP_DETAIL_FIELDS|{"unsupported":set()},"invalid group update type")
+                require(not header["complete"] or update["type"]!="unsupported","complete derivative contains unsupported group event")
                 _details(update["details"],GROUP_DETAIL_FIELDS.get(update["type"],set()))
                 require(_string(update["type"]) and isinstance(update["actors"],list),"invalid group update")
                 for actor in update["actors"]:
@@ -253,9 +265,17 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, p
             require(d["recipient_id"] is None or d["recipient_id"] in recipients,"invalid delivery reference")
             require(d["state"] in {None,"pending","sent","delivered","read","viewed","skipped","failed"},"invalid delivery state")
             _time(d["time"])
+    previous_index=-1
     for index,revision in enumerate(row["revisions"]):
+        child_path=revision_path+(index,)
+        if header["mode"]=="private-viewer":
+            path=revision.get("audit",{}).get("revision_path")
+            require(isinstance(path,list) and len(path)==len(revision_path)+1 and
+                    path[:-1]==list(revision_path) and nonnegative(path[-1]) and
+                    path[-1]>previous_index,"invalid source revision path")
+            previous_index=path[-1];child_path=tuple(path)
         _message(revision,chat,recipients,ids,refs,blobs,header,nested=True,
-                 parent_audit=row.get("audit"),revision_path=revision_path+(index,))
+                 parent_audit=row.get("audit"),revision_path=child_path)
 
 
 def _read(directory,name):

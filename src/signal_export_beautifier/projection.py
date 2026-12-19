@@ -44,7 +44,7 @@ GROUP_DETAIL_FIELDS = {name: {key for key, kind in fields.items()
                               if kind not in {'aci','pni','service','invitees'}}
                        for name, fields in GROUP_UPDATE_FIELDS.items()}
 EVENT_DETAIL_FIELDS = {'profileChange': {'previousName','newName'},
-                       'learnedProfileChange': {'sharedName'}}
+                       'learnedProfileChange': {'sharedName'}, 'pollTerminate': {'question'}}
 PRIVATE_EVENT_DETAIL_FIELDS = {'threadMerge': {'previousE164'},
                                'sessionSwitchover': {'e164'},
                                'learnedProfileChange': {'e164','username'},
@@ -418,6 +418,7 @@ class Projection:
     @property
     def recipients(self) -> list[dict[str, Any]]:
         result = []
+        selected_peers=set(self._chat_peers.values())
         for ref, local in self._recipient_ids.items():
             variant, profile = self._profiles.get(ref, (None, None))
             row={"id": local,
@@ -426,9 +427,10 @@ class Projection:
                            "kind": variant if variant in {"contact", "self", "group",
                                                             "callLink", "releaseNotes", "deletedContact"} else "unknown"}
             if self.policy.mode=="private-viewer":
-                row["profile"]=self._private_profile(variant,profile)
+                selected_group=variant=="group" and ref in selected_peers
+                row["profile"]={} if variant=="group" and not selected_group else self._private_profile(variant,profile)
                 if variant=="group":
-                    row["members"]=list(self._private_members(profile))
+                    row["members"]=list(self._private_members(profile)) if selected_group else []
             result.append(row)
         return result
 
@@ -481,7 +483,8 @@ class Projection:
         return item.get("body"),"long-text-unavailable"
 
     def _attachment(self, ref, index):
-        result = {"label": f"Attachment {index+1}", "state": "not-requested", "blob": None}
+        label="Long text source" if ref["entity_id"].endswith(":long-text:0") else f"Attachment {index+1}"
+        result = {"label": label, "state": "not-requested", "blob": None}
         if self.policy.include_media:
             value = self._media.get(ref["entity_id"])
             result["state"] = "unavailable"
@@ -510,6 +513,10 @@ class Projection:
             "reactions": [], "attachments": [], "revisions": [], "quote": None,
         }
         if long_ref is not None:result["body_completeness"]=state
+        if item.get("pin_details"):
+            pin=item["pin_details"]
+            result["pin_details"]={"pinned":_time(pin["pinned"]),"expires":_time(pin["expires"]),
+                                   "never_expires":pin["never_expires"]}
         if self.policy.mode == "private-viewer":
             result["received"] = _time(item.get("received"))
             result["server_sent"] = _time(item.get("server_sent"))
@@ -588,8 +595,8 @@ class Projection:
                                    "state": v.get("state") if v.get("state") in {
                                        "pending", "sent", "delivered", "read", "viewed", "skipped", "failed"} else None}
                                   for v in item["send_statuses"]]
-        result["revisions"] = [self._message(v,local_chat,audit,revision_path+(index,))
-                               for index,v in enumerate(_eligible_revisions(item))]
+        result["revisions"] = [self._message(v,local_chat,audit,revision_path+(v["revision_index"],))
+                               for v in _eligible_revisions(item)]
         return result
 
     def _audit(self, record):

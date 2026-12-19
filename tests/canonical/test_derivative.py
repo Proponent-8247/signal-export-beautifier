@@ -188,3 +188,54 @@ class DerivativeTests(unittest.TestCase):
         export_bundle(archive,redacted,ProjectionPolicy((chat,),redact_literals=("SECRET_TEXT",)),original_source=self.source)
         self.assertNotIn(b"SECRET_TEXT",(redacted/"messages.jsonl").read_bytes())
         self.assertNotIn(b"SECRET_TEXT",(redacted/"search.js").read_bytes())
+
+    def test_long_text_missing_or_invalid_is_explicitly_incomplete(self):
+        import base64
+        from signal_export_beautifier.projection import IncompleteProjection
+        for invalid in (False,True):
+            with self.subTest(invalid=invalid):
+                source=self.base/("invalid-text" if invalid else "missing-text")
+                shutil.copytree(self.source,source)
+                raw=b"\xff\xfe"
+                digest=sha256(raw).hexdigest()
+                if invalid:
+                    folder=source/"files"/digest[:2];folder.mkdir(parents=True,exist_ok=True)
+                    (folder/digest).write_bytes(raw)
+                with (source/"main.jsonl").open("ab") as stream:
+                    stream.write(row({"chatItem":{"chatId":"2","authorId":"1","dateSent":"1700000000004","outgoing":{},
+                        "standardMessage":{"text":{"body":"Inline fallback"},
+                        "longText":{"locatorInfo":{"plaintextHash":base64.b64encode(bytes.fromhex(digest)).decode(),"size":len(raw)}}}}}))
+                archive=self.base/("invalid-archive" if invalid else "missing-archive")
+                _,result=build_archive(source,archive,best_effort=True)
+                chat=result.manifest["namespace"]+":conversation:2"
+                destination=self.base/("invalid-view" if invalid else "missing-view")
+                with self.assertRaises(IncompleteProjection):
+                    export_bundle(archive,destination,ProjectionPolicy((chat,)),original_source=source)
+                self.assertFalse(destination.exists())
+                export=export_bundle(archive,destination,ProjectionPolicy((chat,),best_effort=True),original_source=source)
+                self.assertEqual(export.status,"valid-incomplete")
+                messages=[json.loads(line) for line in (destination/"messages.jsonl").read_bytes().splitlines()]
+                self.assertEqual(messages[-1]["body"],"Inline fallback")
+                self.assertEqual(messages[-1]["body_completeness"],"long-text-unavailable")
+                self.assertFalse((destination/"media").exists())
+                self.assertEqual(verify_derivative(destination).status,"valid-incomplete")
+
+    def test_private_revision_path_preserves_source_position(self):
+        def revision(chat,body,sent):
+            return {"chatId":chat,"authorId":"1","dateSent":sent,"outgoing":{},
+                    "standardMessage":{"text":{"body":body}}}
+        root=revision("2","Parent","1700000000010")
+        root["revisions"]=[revision("10","UNRELATED_REVISION","1700000000008"),
+                           revision("2","Selected revision","1700000000009")]
+        root["pinDetails"]={"pinnedAtTimestamp":"1700000000011","pinNeverExpires":True}
+        with (self.source/"main.jsonl").open("ab") as stream:stream.write(row({"chatItem":root}))
+        archive=self.base/"revision-archive"
+        _,result=build_archive(self.source,archive,best_effort=True)
+        chat=result.manifest["namespace"]+":conversation:2"
+        exported=export_bundle(archive,self.destination,ProjectionPolicy((chat,),mode="private-viewer",best_effort=True),original_source=self.source)
+        self.assertEqual(exported.status,"valid-incomplete")
+        messages=[json.loads(line) for line in (self.destination/"messages.jsonl").read_bytes().splitlines()]
+        self.assertEqual(len(messages[-1]["revisions"]),1)
+        self.assertEqual(messages[-1]["revisions"][0]["audit"]["revision_path"],[1])
+        self.assertTrue(messages[-1]["pin_details"]["never_expires"])
+        self.assertNotIn(b"UNRELATED_REVISION",(self.destination/"messages.jsonl").read_bytes())
