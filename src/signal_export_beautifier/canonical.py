@@ -15,8 +15,8 @@ import re
 from typing import Any, BinaryIO, Iterator
 
 SCHEMA_VERSION = "v1.0.0"
-ADAPTER_ID = "desktop-plaintext-v1.1.0"
-ADAPTER_VERSION = "v1.1.0"
+ADAPTER_ID = "desktop-plaintext-v1.1.1"
+ADAPTER_VERSION = "v1.1.1"
 MAX_UINT64 = 2**64 - 1
 DECIMAL_ID = re.compile(r"(?:0|[1-9][0-9]{0,19})\Z")
 
@@ -560,7 +560,8 @@ def _send_statuses(details: dict[str, Any], owner: str, namespace: str,
             _fields(obj[state], set(schema), diagnostics)
             _typed_fields(obj[state], schema, diagnostics)
         sent = timestamp(obj, "timestamp")
-        _check_timestamp(sent, diagnostics, required=True)
+        # Desktop omits this time when its send-state updatedAt is unavailable.
+        _check_timestamp(sent, diagnostics)
         result.append({"entity_id": f"{owner}:send-status:{i}", "recipient_id": recipient,
                        "recipient_ref": f"{namespace}:recipient:{recipient}", "time": sent,
                        "state": state, "details": obj.get(state) if state else None})

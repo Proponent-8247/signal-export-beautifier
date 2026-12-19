@@ -147,7 +147,8 @@ def _archive_chats(path, *, expected=None, labels=False, progress=lambda _: None
                             link=call_link_conversation(record.namespace,record.payload["source_id"])
                             require(link not in chats,"ambiguous call link")
                             chats[link]=key
-                        if labels and key and record.disposition=="interpreted":
+                        # Incomplete ancillary fields do not invalidate a unique typed profile label.
+                        if labels and key and record.payload.get("identity_status")=="resolved":
                             require(key not in profiles,"ambiguous recipient identity")
                             profiles[key]=(variant,record.payload.get("profile"))
                     elif record.kind=="adHocCall" and record.payload.get("recipient_status")=="resolved":
@@ -227,6 +228,7 @@ def build_arg_parser():
     p.add_argument("--redact-file",type=_path,help="UTF-8 file, one case-sensitive literal per line; incompatible with media")
     p=command("verify","Verify a private archive or portable derivative")
     source(p);expected(p)
+    p.add_argument("--kind",choices=("archive","derivative"),help="Require this directory role instead of auto-detection")
     p=command("recover","Inspect candidates or explicitly promote a pinned candidate")
     source(p);best(p)
     action=p.add_mutually_exclusive_group()
@@ -317,6 +319,8 @@ def main(argv=None):
             progress("check-integrity")
             with SecureRoot(args.input) as root:
                 private="FORMAT" in root.listdir()
+            if args.kind is not None and (args.kind=="archive")!=private:
+                raise ValueError("selected folder has the wrong directory role")
             verify=verify_current if private else verify_derivative
             return _status(verify(args.input,expected_sha256=args.expect_manifest_sha256,**io_options),diagnostic)
         if args.command=="recover":

@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import sys
 from time import monotonic
-import unicodedata
 from uuid import uuid4
 
 from .acquisition import DEFAULT_WORKERS, parse_workers, worker_count
@@ -25,7 +24,8 @@ from .version import APP_VERSION
 
 def _local_label(value, limit=120):
     # Presentation only; preserve original label bytes in the private archive.
-    return "".join(c if c.isprintable() and unicodedata.category(c)!="Cf" else " "
+    # Joiners and emoji tag sequences are meaningful text, unlike terminal/bidi controls.
+    return "".join(c if c.isprintable() or c in "\u200c\u200d" or 0xe0020<=ord(c)<=0xe007f else " "
                    for c in str(value))[:limit]
 
 
@@ -83,6 +83,27 @@ def _picker_new_path(parent, name):
         if name.casefold() in {entry.casefold() for entry in root.listdir()}:
             raise ValueError("That name already exists. Choose another name or browse the existing folder.")
     return parent / name
+
+
+def _picker_existing_folder(path,role):
+    """Classify folder roles without adopting or modifying existing directories."""
+    with SecureRoot(path) as root:
+        names=set(root.listdir())
+        original={"metadata.json","main.jsonl"}<=names
+        archive={"FORMAT","LOCK","generations"}<=names
+        derivative={"manifest.json","view.json"}<=names
+        root.verify_root()
+    if role=="source" and original and not archive and not derivative:
+        return None
+    if role=="archive" and (not names or archive and not original and not derivative):
+        return None
+    if role=="view" and derivative and not original and not archive:
+        return None
+    if role=="view":
+        return "Existing folders cannot be new output. Go Up and choose Use new name; existing finished viewers are for Verify only."
+    if role=="archive":
+        return "Choose a new or empty private archive folder, or an initialized archive. Not the original or finished output."
+    return "Choose the original Signal export containing metadata.json and main.jsonl."
 
 
 def _prepare_workspace(source,view):
@@ -206,10 +227,11 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
         .picker-buttons { height: auto; }
         .picker-buttons Button { width: 1fr; min-width: 0; margin: 0 1 0 0; }
         """
-        def __init__(self, initial, source):
+        def __init__(self, initial, role):
             super().__init__()
             self.initial = initial
-            self.source = source
+            self.role = role
+            self.source = role=="source"
             self.current = None
             self.choices = {}
             self.revision = 0
@@ -219,7 +241,9 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
 
         def compose(self) -> ComposeResult:
             with VerticalScroll(id="picker-dialog"):
-                yield Label("Choose original export" if self.source else "Choose archive or output folder")
+                yield Label({"source":"Choose original Signal export (read only)",
+                             "archive":"Choose reusable private archive (never share)",
+                             "view":"Choose finished HTML/JSONL output"}[self.role])
                 yield Static("", id="picker-location", markup=False)
                 with Horizontal(classes="picker-buttons"):
                     yield Button("Up", id="picker-up")
@@ -231,11 +255,13 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                     yield Static("Use folder or choose metadata.json / main.jsonl to select its parent. Cancel leaves the path unchanged.", classes="picker-note", markup=False)
                 else:
                     yield Input(placeholder="New folder name (optional)", id="picker-name")
-                    yield Static("Use folder: select current folder. Use new name: choose a new child path (no writes yet).", classes="picker-note", markup=False)
+                    yield Static("Use new name: choose a nonexistent child folder. Use for verify: select an existing finished viewer only." if self.role=="view" else
+                                 "Use folder: select an empty or initialized private archive. Use new name: choose a new child path. No writes yet.",
+                                 classes="picker-note", markup=False)
                 yield ProgressBar(total=None,show_percentage=False,show_eta=False,id="picker-progress")
                 yield Static("", id="picker-error", markup=False)
                 with Horizontal(classes="picker-buttons"):
-                    yield Button("Use folder", id="picker-use", variant="primary")
+                    yield Button("Use for verify" if self.role=="view" else "Use folder", id="picker-use", variant="primary")
                     if not self.source:
                         yield Button("Use new name", id="picker-new")
                     yield Button("Cancel", id="picker-cancel")
@@ -382,6 +408,16 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                 trace("picker-selected-new-path")
                 self.dismiss(str(path))
 
+        async def choose_existing(self,path):
+            error=await browse_io(_picker_existing_folder,path,self.role)
+            if error:
+                self.show_error(error)
+                trace("picker-role-refused")
+                return
+            self.closing=True
+            trace("picker-selected-folder")
+            self.dismiss(str(path))
+
         def on_button_pressed(self, event: Button.Pressed):
             event.stop()
             action = event.button.id
@@ -399,11 +435,64 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                 else:
                     self.navigate(self.open_folder, self.current.parent)
             elif action == "picker-use" and self.current is not None:
-                self.closing = True
-                trace("picker-selected-folder")
-                self.dismiss(str(self.current))
+                self.navigate(self.choose_existing,self.current)
             elif action == "picker-new" and self.current is not None and not self.source:
                 self.navigate(self.choose_new, self.current, self.query_one("#picker-name", Input).value)
+
+    class ConversationPicker(ModalScreen):
+        BINDINGS=[("escape","cancel","Cancel")]
+        CSS="""
+        ConversationPicker { align: center middle; }
+        #conversation-dialog { width: 96%; height: 94%; padding: 0 1;
+                               border: solid $accent; background: $surface; }
+        #expanded-chats { height: 1fr; min-height: 4; }
+        #conversation-count { height: auto; }
+        .conversation-actions { height: auto; }
+        .conversation-actions Button { width: 1fr; min-width: 0; }
+        """
+        def __init__(self,options):
+            super().__init__()
+            self.options=options
+
+        def compose(self) -> ComposeResult:
+            with Vertical(id="conversation-dialog"):
+                yield Label("Select conversations (private titles)")
+                yield Static("Space or click to toggle. Apply keeps selections; Cancel leaves them unchanged.",markup=False)
+                yield SelectionList(*self.options,id="expanded-chats")
+                yield Static("",id="conversation-count",markup=False)
+                with Horizontal(classes="conversation-actions"):
+                    yield Button("Select all",id="expanded-all")
+                    yield Button("Clear",id="expanded-none")
+                    yield Button("Apply",id="expanded-apply",variant="primary")
+                    yield Button("Cancel",id="expanded-cancel")
+
+        def update_count(self):
+            chats=self.query_one("#expanded-chats",SelectionList)
+            self.query_one("#conversation-count",Static).update(f"{len(chats.selected):,} of {chats.option_count:,} selected")
+
+        def on_mount(self):
+            self.update_count()
+            self.query_one("#expanded-chats",SelectionList).focus()
+
+        def on_selection_list_selected_changed(self,event:SelectionList.SelectedChanged):
+            if self.is_mounted:
+                self.update_count()
+
+        def action_cancel(self):
+            self.dismiss(None)
+
+        def on_button_pressed(self,event:Button.Pressed):
+            event.stop()
+            chats=self.query_one("#expanded-chats",SelectionList)
+            action=event.button.id
+            if action=="expanded-all":
+                chats.select_all()
+            elif action=="expanded-none":
+                chats.deselect_all()
+            elif action=="expanded-apply":
+                self.dismiss(tuple(chats.selected))
+            elif action=="expanded-cancel":
+                self.action_cancel()
 
     class Builder(App):
         TITLE="Signal Export Beautifier"
@@ -465,28 +554,17 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                 with Horizontal(classes="path-row"):
                     yield Input(placeholder="Existing original export directory",id="source")
                     yield Button("Browse",id="browse-source")
-                yield Label("2. Export destination")
-                yield Static("For Export, browse to a parent and use a new child name. For Verify, choose an existing output. Keep separate from the original and private archive.", classes="note", markup=False)
-                with Horizontal(classes="path-row"):
-                    yield Input(placeholder="New output directory",id="view")
-                    yield Button("Browse",id="browse-view")
                 with Grid(classes="buttons"):
                     yield Button("Inspect source (fast)",id="inspect")
-                    yield Button("Check paths (read-only)",id="preflight")
-                yield Static("Inspect shows record counts and reasons without hashing media. Check paths tests the current workflow destination before processing.", classes="note", markup=False)
+                    yield Button("Check working path (read-only)",id="preflight")
+                yield Static("Inspect counts records without hashing media. Check working path checks the private archive in Archival mode or finished output in Quick mode.", classes="note", markup=False)
                 yield Checkbox(f"Multithreading (up to {workers} I/O workers)",value=workers>1,
                                disabled=workers==1,id="multithreading")
                 yield Static("Default: 8. Launch with -mt N (1-256) to set the limit. Turn off for serial processing or slower/shared disks.",classes="note",markup=False)
                 yield Checkbox("Best effort: allow explicitly marked incomplete output",id="best")
                 yield Static("Leave off for strict completeness. Enable only after reviewing missing or unsupported records.", classes="note", markup=False)
-                with Vertical(id="quick-controls"):
-                    yield Static("Prepare verifies and copies the full source into a private working folder beside the output, then loads chats. Allow space for the full source plus output. The working folder is removed after export, discard or normal quit; an interruption can leave it behind.", classes="note", markup=False)
-                    with Grid(classes="buttons"):
-                        yield Button("Prepare & load chats",id="prepare",variant="primary")
-                        yield Button("Discard working copy",id="discard",disabled=True)
-                    yield Static("",id="quick-location",markup=False)
                 with Vertical(id="archival-controls"):
-                    yield Label("Private archive (never share)")
+                    yield Label("2. Private archive - reusable raw preservation (never share)")
                     yield Static("Reusable full-fidelity working archive: exact source bytes, normalized records, metadata, attachments and integrity hashes. Not the finished HTML/JSONL. Choose a new or empty folder, or a valid existing archive. Existing permissions are retained; use a trusted location. Retain for repeated exports.", classes="note", markup=False)
                     with Horizontal(classes="path-row"):
                         yield Input(placeholder="Private archive directory",id="archive")
@@ -501,12 +579,25 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                     with Grid(classes="buttons"):
                         yield Button("Verify archive",id="verify-archive")
                         yield Button("Inspect recovery",id="recover")
-                yield Label("3. Select conversations (labels are private)")
-                yield Static("Check only conversations to include. Select all or clear the current selection.", classes="note", markup=False)
+                yield Label("Finished HTML/JSONL output - separate directory")
+                yield Static("For a new export, browse to its parent and Use new name. Existing finished viewers are for Verify only. Do not put this output in the original or private archive.",classes="note",markup=False)
+                with Horizontal(classes="path-row"):
+                    yield Input(placeholder="New finished viewer folder (not private archive)",id="view")
+                    yield Button("Browse",id="browse-view")
+                yield Button("Check new output path (read-only)",id="preflight-view")
+                with Vertical(id="quick-controls"):
+                    yield Static("Prepare verifies and copies the full source into a private working folder beside the output, then loads chats. Allow space for the full source plus output. The working folder is removed after export, discard or normal quit; an interruption can leave it behind.", classes="note", markup=False)
+                    with Grid(classes="buttons"):
+                        yield Button("Prepare & load chats",id="prepare",variant="primary")
+                        yield Button("Discard working copy",id="discard",disabled=True)
+                    yield Static("",id="quick-location",markup=False)
+                yield Label("Select conversations (labels are private)")
+                yield Static("Check only conversations to include. Open the large selection dialog for a longer list.", classes="note", markup=False)
                 yield SelectionList(id="chats")
                 with Grid(classes="buttons"):
                     yield Button("Select all",id="all")
                     yield Button("Clear selection",id="none")
+                    yield Button("Open conversation selector",id="expand-chats")
                 yield Checkbox("Include verified media (may identify people)",id="media")
                 yield Checkbox("Show owner label",id="owner")
                 yield Static("Media and owner identity are opt-in; they may reveal identities.", classes="note", markup=False)
@@ -536,6 +627,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                 "workflow": "Quick removes its private working copy; archival retains a reusable full copy.",
                 "inspect": "Read the original record streams and count incomplete reasons; do not scan attachments.",
                 "preflight": "Check the current archive or output destination without hashing or writing.",
+                "preflight-view": "Check a new finished-output path against the original without hashing or writing.",
+                "expand-chats": "Open a large conversation picker. Apply confirms selections; Cancel preserves them.",
                 "prepare": "Plan, build and verify a private working archive, then load conversations.",
                 "discard": "Remove only the working archive created by this session; never delete source or output.",
                 "source": "The original, unmodified Signal export folder.",
@@ -708,12 +801,13 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
             if self.busy:
                 return
             action=event.button.id
-            if action in {"inspect","preflight"}:
+            if action in {"inspect","preflight","preflight-view"}:
                 try:
-                    args=[action,"-i",self.path("source")]
-                    if action=="preflight":
-                        args+=["-o",self.path("view" if self.workflow=="quick" else "archive")]
-                        if self.workflow=="archive":
+                    args=["inspect" if action=="inspect" else "preflight","-i",self.path("source")]
+                    if action!="inspect":
+                        check_archive=action=="preflight" and self.workflow=="archive"
+                        args+=["-o",self.path("archive" if check_archive else "view")]
+                        if check_archive:
                             args.append("--archive")
                 except ValueError as error:
                     self.failure(error)
@@ -752,9 +846,24 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                             initial=str(Path(_path(source)).parent)
                         except (OSError, ValueError, RuntimeError):
                             pass
-                self.push_screen(PathPicker(initial,name=="source"),selected)
+                self.push_screen(PathPicker(initial,name),selected)
                 return
             chats=self.query_one("#chats",SelectionList)
+            if action=="expand-chats":
+                if not chats.option_count:
+                    self.status("Load conversations before opening the selector.")
+                    return
+                selected=set(chats.selected)
+                options=[(option.prompt,option.value,option.value in selected)
+                         for option in (chats.get_option_at_index(i) for i in range(chats.option_count))]
+                def apply(values):
+                    if values is not None:
+                        chats.deselect_all()
+                        for value in values:
+                            chats.select(value)
+                        self.status(f"{len(values):,} of {chats.option_count:,} conversations selected.")
+                self.push_screen(ConversationPicker(options),apply)
+                return
             if action=="all":
                 chats.select_all()
                 return
@@ -830,13 +939,13 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                     self.last_export=None
                     state=view
                 elif action=="verify-archive":
-                    args=["verify","-i",archive]
+                    args=["verify","-i",archive,"--kind","archive"]
                     if self.listing and self.listing[0]==archive:
                         args.extend(["--expect-manifest-sha256",self.listing[1]])
                     state=None
                 elif action=="verify-view":
                     view=self.path("view")
-                    args=["verify","-i",view]
+                    args=["verify","-i",view,"--kind","derivative"]
                     if self.last_export and self.last_export[0]==view:
                         args.extend(["--expect-manifest-sha256",self.last_export[1]])
                     state=None
@@ -938,8 +1047,9 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                     return
                 if action=="inspect":
                     self.status("Inspection complete; see Results for counts and reasons. No media hashed.")
-                elif action=="preflight":
-                    self.status("Destination preflight passed; no files written.")
+                elif action in {"preflight","preflight-view"}:
+                    self.status("New finished-output path passed; no files written." if action=="preflight-view" else
+                                "Working destination preflight passed; no files written.")
                 elif action=="plan":
                     self.plan=(*state,result["source_sha256"],code==3)
                     self.status(f'Plan ready: {result["files"]} files, {result["bytes"]} bytes. '

@@ -47,7 +47,8 @@ FAILURES = {
     "overlap": "Source, archive and destination must be disjoint.",
     "missing-path": "A required file or folder is missing. Check the original export and destination parent.",
     "missing-streams": "The original export must contain metadata.json and main.jsonl.",
-    "destination-exists": "Destination already exists. Select a new output folder.",
+    "destination-exists": "Finished output already exists. Browse to its parent and use a new name. Keep existing folders unchanged.",
+    "directory-role": "Wrong directory role. Select the private archive for archive verification or the finished HTML/JSONL folder for viewer verification.",
     "disk-full": "Storage is full or its quota is exhausted. Free space and retry.",
     "permission-denied": "Access denied. Choose a local folder controlled by your account.",
     "private-permissions": "A newly created private entry or automatic cleanup failed its permission check.",
@@ -74,6 +75,7 @@ FAILURES = {
 
 # Exact internal reasons only; never copy arbitrary exception text into a report.
 _REASONS = {
+    "selected folder has the wrong directory role": "directory-role",
     "destination is inside source": "overlap",
     "source and destination overlap": "overlap",
     "destination overlaps source": "overlap",
