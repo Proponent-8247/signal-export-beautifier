@@ -1,4 +1,4 @@
-name: Draft dev40 testing archive
+name: Draft dev41 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: a668b1dd4c2229081a8487498dc7bb6465bb09a0
-      TAG: v1.0.0.dev40-test
-      ROOT: signal-export-beautifier-1.0.0.dev40
+      CANDIDATE: 897b439f2a1480ff81151e9d521aa3724487f97c
+      TAG: v1.0.0.dev41-test
+      ROOT: signal-export-beautifier-1.0.0.dev41
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: a668b1dd4c2229081a8487498dc7bb6465bb09a0
+          ref: 897b439f2a1480ff81151e9d521aa3724487f97c
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev40 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes role-specific directory selection, new-output overlap preflight, explicit verification roles, large conversation selector with apply/cancel, literal Unicode titles and labels from uniquely resolved typed profiles, and optional missing delivery-status timestamp handling. Existing data and permissions unchanged. Eight default I/O workers and numeric overrides retained. Exact candidate CI and independent acceptance pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
+            --draft --prerelease --title "v1.0.0.dev41 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes a Signal-inspired searchable conversation sidebar, chat header and calls/files tabs, appearance modes, automatic bounded viewport media loading/release, manual full-size preview, and safe existing-folder output resolution with actual published path. Existing directories remain untouched except for a new child in ordinary parent folders; prior viewers receive sibling versions. Eight default workers and numeric overrides retained. Exact candidate CI and independent acceptance pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
