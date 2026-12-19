@@ -13,6 +13,10 @@
     for(const id of row.revision_ids)location.set(id,row);
   }
   const conversations = new Map(view.conversations.map(c => [c.id,c.title]));
+  const conversationRecords=new Map(view.conversations.map(c=>[c.id,c]));
+  const pane=el("conversation-pane"), sidebar=el("conversation-list");
+  const scrollPosition=()=>window.matchMedia("(min-width:701px)").matches?pane.scrollTop:window.scrollY;
+  const restorePosition=value=>window.matchMedia("(min-width:701px)").matches?pane.scrollTo(0,value):window.scrollTo(0,value);
   const cache = new Map();
   let loadQueue = Promise.resolve();
   let matches = [], page = 0, epoch = 0, formatter, dayFormatter, closeHistory = null, closePreview = null;
@@ -33,6 +37,46 @@
     const item = text("option",label); item.value=value; select.append(item);
   };
   const sender = id => recipients.get(id) || "Unknown sender";
+  let chatPage=0;
+  const chatPageSize=100;
+  const initials=title=>title.trim().split(/\s+/u).slice(0,2).map(word=>Array.from(word)[0]||"").join("").toUpperCase()||"?";
+  function updateSidebar() {
+    const chosen=el("conversation").value, search=el("conversation-search").value.trim().toLocaleLowerCase();
+    const chats=[{id:"",title:"All conversations",message_count:view.header.message_count},
+      ...view.conversations].filter(c=>!search||c.title.toLocaleLowerCase().includes(search));
+    const pages=Math.max(1,Math.ceil(chats.length/chatPageSize));
+    chatPage=Math.min(chatPage,pages-1);
+    const fragment=document.createDocumentFragment();
+    for(const c of chats.slice(chatPage*chatPageSize,(chatPage+1)*chatPageSize)) {
+      const button=text("button","","chat-row");button.type="button";
+      button.dataset.conversation=c.id;button.setAttribute("aria-current",String(c.id===chosen));
+      const avatar=text("span",initials(c.title),"avatar");avatar.setAttribute("aria-hidden","true");
+      const label=text("span","","chat-label");
+      label.append(text("strong",c.title),text("span",c.message_count+" messages","variant"));
+      button.append(avatar,label);
+      button.addEventListener("click",()=>{
+        el("conversation").value=c.id;
+        showView(activeView);
+        sidebar.querySelectorAll(".chat-row").forEach(row=>row.setAttribute("aria-current",String(row.dataset.conversation===c.id)));
+      });
+      fragment.append(button);
+    }
+    if(!chats.length)fragment.append(text("p","No conversations match."));
+    sidebar.replaceChildren(fragment);
+    el("chat-previous").disabled=chatPage===0;el("chat-next").disabled=chatPage+1>=pages;
+    el("chat-count").textContent=(chatPage+1)+" / "+pages;
+    const current=conversationRecords.get(chosen);
+    el("chat-title").textContent=current?.title||"All conversations";
+    el("chat-avatar").textContent=initials(current?.title||"Signal archive");
+    el("chat-subtitle").textContent=(current?.message_count??view.header.message_count)+" messages";
+  }
+  function updateViewButtons() {
+    const calls=activeView==="messages"&&el("kind").value==="calls";
+    const files=activeView==="attachments"&&el("attachment-type").value==="file";
+    for(const [id,pressed] of [["show-messages",activeView==="messages"&&!calls],["show-calls",calls],
+      ["show-attachments",activeView==="attachments"&&!files],["show-files",files],["show-profiles",activeView==="profiles"]])
+      el(id).setAttribute("aria-pressed",String(pressed));
+  }
   function dateOf(ms) {
     if (typeof ms !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(ms)) return null;
     const n = BigInt(ms);
@@ -85,6 +129,68 @@
     ["mp3","audio"], ["ogg","audio"], ["wav","audio"],
     ["iso-base-media","video"], ["ebml","video"]
   ]);
+  // At most twelve nearby passive media elements, plus one explicit full-size preview.
+  const autoLimit=12, autoMeta=new WeakMap(), near=new Set(), activeMedia=new Map(), failedMedia=new WeakSet();
+  const autoToggle=el("auto-media");
+  function releaseElement(element) {
+    if(element instanceof HTMLMediaElement){element.pause();element.removeAttribute("src");element.load();}
+    else if(element instanceof HTMLImageElement)element.removeAttribute("src");
+  }
+  function unload(slot) {
+    const element=activeMedia.get(slot);
+    if(element){activeMedia.delete(slot);releaseElement(element);element.remove();}
+  }
+  function syncMedia() {
+    const candidates=autoToggle.checked?[...near].filter(slot=>slot.isConnected&&!failedMedia.has(slot)):[];
+    candidates.sort((a,b)=>Math.abs(a.getBoundingClientRect().top-window.innerHeight/2)-Math.abs(b.getBoundingClientRect().top-window.innerHeight/2));
+    const wanted=new Set(candidates.slice(0,autoLimit));
+    for(const slot of activeMedia.keys())if(!wanted.has(slot))unload(slot);
+    for(const slot of wanted) {
+      if(activeMedia.has(slot))continue;
+      const {tag,url,label}=autoMeta.get(slot);
+      const media=document.createElement(tag);
+      if(tag==="img"){media.alt=label;media.decoding="async";}
+      else {media.controls=true;media.preload=tag==="video"?"metadata":"none";media.autoplay=false;
+        media.setAttribute("aria-label",label);if(tag==="video")media.playsInline=true;}
+      activeMedia.set(slot,media);
+      media.addEventListener("error",()=>{
+        if(activeMedia.get(slot)!==media)return;
+        failedMedia.add(slot);unload(slot);slot.textContent="Preview unavailable — download or open explicitly.";
+        syncMedia();
+      },{once:true});
+      slot.replaceChildren(media);media.src=url;
+    }
+  }
+  const visibility=new IntersectionObserver(entries=>{
+    for(const entry of entries) {
+      if(entry.isIntersecting&&entry.target.isConnected)near.add(entry.target);
+      else near.delete(entry.target);
+    }
+    syncMedia();
+  },{rootMargin:"160px"});
+  function slots(node) {
+    if(node.nodeType!==Node.ELEMENT_NODE)return [];
+    return node.matches(".auto-media")?[node,...node.querySelectorAll(".auto-media")]:node.querySelectorAll(".auto-media");
+  }
+  const lifecycle=new MutationObserver(changes=>{
+    for(const change of changes)for(const node of change.removedNodes)for(const slot of slots(node)){
+      if(slot.isConnected)continue;
+      visibility.unobserve(slot);near.delete(slot);unload(slot);
+    }
+    for(const change of changes)for(const node of change.addedNodes)for(const slot of slots(node))
+      if(slot.isConnected&&autoMeta.has(slot))visibility.observe(slot);
+    syncMedia();
+  });
+  lifecycle.observe(rows,{childList:true,subtree:true});lifecycle.observe(attachments,{childList:true,subtree:true});
+  autoToggle.addEventListener("change",()=>{
+    document.documentElement.classList.toggle("manual-media",!autoToggle.checked);
+    syncMedia();
+  });
+  function automaticPreview(parent,attachment,url,tag) {
+    const slot=text("div","","auto-media");slot.dataset.tag=tag;
+    autoMeta.set(slot,{tag,url,label:attachment.label});
+    parent.append(slot);
+  }
   function preview(parent, attachment, url, tag, imageOffset=null) {
     const button=text("button","Preview "+attachment.label);
     button.type="button";
@@ -94,9 +200,7 @@
     panel.setAttribute("aria-live","polite");
     const reset=()=>{
       const element=panel.firstElementChild;
-      if(element && element instanceof HTMLMediaElement) {
-        element.pause(); element.removeAttribute("src"); element.load();
-      }else if(element && element instanceof HTMLImageElement)element.removeAttribute("src");
+      if(element)releaseElement(element);
       panel.replaceChildren();
       button.textContent="Preview "+attachment.label;
       button.setAttribute("aria-expanded","false");
@@ -156,7 +260,10 @@
       link.href="media/"+blob.sha256+".bin"; link.download=blob.sha256+".bin";
       parent.append(link,text("br",""));
       const tag=previewTags.get(blob.signature);
-      if(tag)preview(parent,attachment,link.getAttribute("href"),tag,imageOffset);
+      if(tag){
+        automaticPreview(parent,attachment,link.getAttribute("href"),tag);
+        preview(parent,attachment,link.getAttribute("href"),tag,imageOffset);
+      }
     } else parent.append(text("p",attachment.label+" — "+attachment.state,"time"));
   }
   function attachmentKind(a) {
@@ -243,6 +350,7 @@
     }
   }
   async function scanGallery() {
+    updateViewButtons();
     const token=++epoch;
     if(closePreview)closePreview();
     galleryReady=false;galleryGroups=[];galleryTotal=0;galleryPage=0;
@@ -283,7 +391,7 @@
     const switched=activeView!==name;
     const restore=switched&&name==="messages"&&historyChat===el("conversation").value;
     if(switched) {
-      if(activeView==="messages"){historyChat=el("conversation").value;historyScroll=window.scrollY;}
+      if(activeView==="messages"){historyChat=el("conversation").value;historyScroll=scrollPosition();}
       ++epoch;
       if(closePreview)closePreview();
       if(closeHistory)closeHistory();
@@ -293,10 +401,9 @@
       el("message-panel").hidden=name!=="messages";
       el("attachment-panel").hidden=name!=="attachments";
       el("profile-panel").hidden=name!=="profiles";
-      el("show-profiles").setAttribute("aria-pressed",String(name==="profiles"));
-      el("show-messages").setAttribute("aria-pressed",String(name==="messages"));
-      el("show-attachments").setAttribute("aria-pressed",String(name==="attachments"));
+      updateViewButtons();
     }
+    updateSidebar();updateViewButtons();
     if(refresh) {
       if(name==="messages")filters(!restore,null,restore?historyScroll:null);
       else if(name==="attachments")scanGallery();
@@ -575,7 +682,12 @@
       const chip=text("span",(reaction.emoji??"Unknown reaction")+" · "+sender(reaction.author_id)+" · "+stamp(reaction.sent),"reaction");
       host.append(chip);
     });
-    if(m.delivery)collection(node,"Delivery details",m.delivery,(host,d)=>host.append(text("p",sender(d.recipient_id)+": "+(d.state||"Unknown")+" · "+stamp(d.time))),true);
+    if(m.delivery) {
+      const states=new Map();
+      for(const item of m.delivery)if(item.state)states.set(item.state,(states.get(item.state)||0)+1);
+      if(states.size)node.append(text("div",[...states].map(([state,count])=>state+" ("+count+")").join(" · "),"delivery-summary"));
+      collection(node,"Delivery details",m.delivery,(host,d)=>host.append(text("p",sender(d.recipient_id)+": "+(d.state||"Unknown")+" · "+stamp(d.time))),true);
+    }
     messageInfo(node,m);
     if(!revision&&m.revisions.length)history(node,m,highlight);
     return node;
@@ -616,10 +728,11 @@
       if(token!==epoch)return;
       rows.replaceChildren(fragment);
       if(highlight){const target=document.getElementById(highlight);if(target){target.classList.add("highlight");target.scrollIntoView({block:"center"});target.tabIndex=-1;target.focus();}}
-      else if(restoreScroll!==null)window.scrollTo(0,restoreScroll);
+      else if(restoreScroll!==null)restorePosition(restoreScroll);
     }catch(error){if(token===epoch)rows.replaceChildren(text("p","Unable to load a verified message page.","warning"));}
   }
   function filters(reset=true,highlight=null,restoreScroll=null) {
+    updateSidebar();updateViewButtons();
     try{setZone();el("zone").setCustomValidity("");}catch(error){el("zone").setCustomValidity("Use a valid IANA time zone");el("zone").reportValidity();return;}
     const query=el("query").value.toLocaleLowerCase(),chat=el("conversation").value,author=el("sender").value;
     const from=el("from-date").value,to=el("to-date").value,kind=el("kind").value;
@@ -663,8 +776,14 @@
   el("apply").addEventListener("click",()=>filters());
   el("clear").addEventListener("click",()=>{for(const id of ["query","sender","from-date","to-date","kind"])el(id).value="";filters();});
   el("conversation").addEventListener("change",()=>showView(activeView));
-  el("show-messages").addEventListener("click",()=>showView("messages"));
-  el("show-attachments").addEventListener("click",()=>showView("attachments"));
+  el("conversation-search").addEventListener("input",()=>{chatPage=0;updateSidebar();});
+  el("chat-previous").addEventListener("click",()=>{chatPage--;updateSidebar();});
+  el("chat-next").addEventListener("click",()=>{chatPage++;updateSidebar();});
+  el("appearance").addEventListener("change",event=>document.documentElement.dataset.appearance=event.target.value);
+  el("show-messages").addEventListener("click",()=>{if(el("kind").value==="calls")el("kind").value="";showView("messages");});
+  el("show-calls").addEventListener("click",()=>{el("kind").value="calls";showView("messages");});
+  el("show-attachments").addEventListener("click",()=>{if(el("attachment-type").value==="file")el("attachment-type").value="";showView("attachments");});
+  el("show-files").addEventListener("click",()=>{el("attachment-type").value="file";showView("attachments");});
   el("show-profiles").addEventListener("click",()=>showView("profiles"));
   el("attachment-type").addEventListener("change",()=>scanGallery());
   el("attachment-page-size").addEventListener("change",event=>{
@@ -688,7 +807,7 @@
     catch(error){el("zone").setCustomValidity("Use a valid IANA time zone");el("zone").reportValidity();}
   });
   el("attachment-notice").textContent=(view.header.media_included?
-    "Only attachments in this scoped export are shown. Preview or download explicitly.":
+    "Only scoped attachments are shown. Nearby supported media load automatically; open full-size previews or download originals.":
     "Media was not included in this export. Attachment references are listed; no media bytes are available.");
 
   el("query").addEventListener("keydown",event=>{if(event.key==="Enter")filters();});

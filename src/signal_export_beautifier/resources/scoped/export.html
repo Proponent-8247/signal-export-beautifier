@@ -11,15 +11,23 @@
 <script src="viewer.js" defer></script>
 </head>
 <body>
-<header><h1>Signal archive</h1><p id="notice" role="status"></p>
-<label class="viewer-setting"><span><input id="conceal-spoilers" type="checkbox" checked> Conceal spoilers</span></label>
-<p class="variant">Spoiler concealment affects display only; text remains in the archive and search index.</p></header>
+<header class="app-header"><div class="brand"><span class="brand-mark" aria-hidden="true">S</span><h1>Signal archive</h1></div>
+<div class="settings"><label>Appearance<select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+<label class="viewer-setting"><span><input id="auto-media" type="checkbox" checked> Load visible media</span></label>
+<label class="viewer-setting"><span><input id="conceal-spoilers" type="checkbox" checked> Conceal spoilers</span></label></div>
+<p id="notice" role="status"></p><p class="variant">Spoiler concealment affects display only; text remains in the archive and search index.</p></header>
 <div class="layout">
-<aside aria-label="Conversations"><h2>Conversations</h2><label for="conversation">Select conversation</label><select id="conversation"></select><p id="summary"></p></aside>
-<main>
+<aside aria-label="Conversations"><div class="sidebar-head"><h2>Chats</h2><p id="summary"></p>
+<label>Search conversations<input id="conversation-search" type="search" placeholder="Find a conversation"></label>
+<label for="conversation">Select conversation</label><select id="conversation"></select></div>
+<div id="conversation-list" aria-label="Conversation list"></div>
+<nav class="chat-pages" aria-label="Conversation pages"><button id="chat-previous" type="button">Previous</button><span id="chat-count" role="status"></span><button id="chat-next" type="button">Next</button></nav></aside>
+<main id="conversation-pane"><div class="chat-header"><span id="chat-avatar" class="avatar" aria-hidden="true">S</span><div><h2 id="chat-title">All conversations</h2><p id="chat-subtitle" class="variant"></p></div></div>
 <nav class="view-nav" aria-label="Archive views">
 <button id="show-messages" type="button" aria-pressed="true" aria-controls="message-panel">Messages</button>
 <button id="show-attachments" type="button" aria-pressed="false" aria-controls="attachment-panel">Media &amp; attachments</button>
+<button id="show-calls" type="button" aria-pressed="false" aria-controls="message-panel">Calls</button>
+<button id="show-files" type="button" aria-pressed="false" aria-controls="attachment-panel">Files</button>
 <button id="show-profiles" type="button" aria-pressed="false" aria-controls="profile-panel">Profiles &amp; membership</button>
 <label>Time zone<input id="zone" value="UTC" autocomplete="off"></label>
 </nav>
