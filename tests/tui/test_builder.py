@@ -726,6 +726,7 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(str(reports[0]),output.getvalue())
 
     async def test_busy_progress_and_quit_gate(self):
+        fixture(self.source)
         events=[]
         app=create_app(trace=events.append,troubleshooting=True)
         started=asyncio.Event()
