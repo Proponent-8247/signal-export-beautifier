@@ -32,7 +32,10 @@ def _path(value):
     if not value.strip():
         raise ValueError("Enter the required path.")
     try:
-        return str(Path(value).expanduser().absolute())
+        path = Path(value)
+        if value.startswith("~") and path.parts[0] != "~":
+            raise ValueError("Named home paths are not supported.")
+        return str(path.expanduser().absolute())
     except (OSError, RuntimeError, ValueError):
         raise ValueError("Enter a valid local path; home folder expansion failed.") from None
 
