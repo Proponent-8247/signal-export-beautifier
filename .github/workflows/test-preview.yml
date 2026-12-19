@@ -1,4 +1,4 @@
-name: Draft dev28 testing archive
+name: Draft dev29 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: 7a87b27942f073753857e74b500a84621c1d7868
-      TAG: v1.0.0.dev28-test
-      ROOT: signal-export-beautifier-1.0.0.dev28
+      CANDIDATE: 46a23fdcd3fb5928fbc540d5279fb5b3b30a5ef9
+      TAG: v1.0.0.dev29-test
+      ROOT: signal-export-beautifier-1.0.0.dev29
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: 7a87b27942f073753857e74b500a84621c1d7868
+          ref: 46a23fdcd3fb5928fbc540d5279fb5b3b30a5ef9
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev28 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes the local path picker, inline guidance, cancellable browsing, safer name display and compact terminal layout. Predecessor dev27 installed tests passed on Linux and eight of nine Windows 3.15 tests; the remaining platform-specific named-home rejection was corrected in dev28. Exact dev28 acceptance is pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
+            --draft --prerelease --title "v1.0.0.dev29 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes default Quick Export with a private session working copy, explicit chat selection, normal cleanup, and an optional persistent Archival Export workflow. Exact candidate acceptance and independent review are pending. Working data is sensitive; interruption can leave a private directory. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
