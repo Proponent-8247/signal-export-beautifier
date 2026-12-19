@@ -1,4 +1,4 @@
-name: Draft dev29 testing archive
+name: Draft dev31 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: 46a23fdcd3fb5928fbc540d5279fb5b3b30a5ef9
-      TAG: v1.0.0.dev29-test
-      ROOT: signal-export-beautifier-1.0.0.dev29
+      CANDIDATE: e5a769b1e77134267261a77d9db746f92220118d
+      TAG: v1.0.0.dev31-test
+      ROOT: signal-export-beautifier-1.0.0.dev31
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: 46a23fdcd3fb5928fbc540d5279fb5b3b30a5ef9
+          ref: e5a769b1e77134267261a77d9db746f92220118d
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev29 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes default Quick Export with a private session working copy, explicit chat selection, normal cleanup, and an optional persistent Archival Export workflow. Exact candidate acceptance and independent review are pending. Working data is sensitive; interruption can leave a private directory. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
+            --draft --prerelease --title "v1.0.0.dev31 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Adds live progress, measured source bytes/files and copied bytes/objects, and -troubleshoot/--troubleshoot launch mode with a private local diagnostic report. The dev29 Linux Python 3.13 picker loading timeout recurred; dev31 adds bounded picker reads and diagnostics, not a certified root-cause fix. Exact candidate tests and independent acceptance are pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
