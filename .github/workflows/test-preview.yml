@@ -28,7 +28,7 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           mkdir "$out"
           paths=(LICENSE README.md pyproject.toml MANIFEST.in signal-export-beautifier.py requirements-build.lock requirements-tui.lock init_env.py start.sh start.cmd src/signal_export_beautifier)
-          git archive --format=tar --prefix="$ROOT/" "$CANDIDATE" -- "${paths[@]}" > "$out/$ROOT.tar"
+          git -c tar.umask=0022 archive --format=tar --prefix="$ROOT/" "$CANDIDATE" -- "${paths[@]}" > "$out/$ROOT.tar"
           python3 -I - "$CANDIDATE" "$ROOT" "$out/$ROOT.tar" "${paths[@]}" <<'PY'
           import subprocess
           import sys
