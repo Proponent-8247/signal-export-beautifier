@@ -260,7 +260,16 @@ class MediaPreviewTests(unittest.TestCase):
         expect(cards.first).to_contain_text("From revision history")
         cards.first.get_by_role("button",name="Jump to message").click()
         expect(page.locator("#attachment-panel")).to_be_hidden()
-        expect(page.locator(".revision.highlight")).to_contain_text("nested gallery revision")
+        revision=page.locator(".revision.highlight")
+        expect(revision).to_contain_text("nested gallery revision")
+        if revision.locator(".collection").count():
+            section=revision.locator(".collection").first
+            section.locator("summary").click()
+            expect(section.locator("a[download]")).to_have_count(16)
+            section.get_by_role("button",name="Next attachments").click()
+            expect(section.locator("a[download]")).to_have_count(16)
+            section.locator("summary").click()
+            expect(section.locator("a[download]")).to_have_count(0)
         page.locator("#show-attachments").click()
         expect(page.locator("#attachment-results")).to_contain_text("512 matching attachments")
         expect(sizes).to_have_value("500")

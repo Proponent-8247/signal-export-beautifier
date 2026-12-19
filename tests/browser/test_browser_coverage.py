@@ -52,6 +52,11 @@ class CoverageTests(unittest.TestCase):
         add("10","1",10,react=False)
         add("20","1",140)
         add("20","3",40)
+        messages[0]["standardMessage"]["text"]["bodyRanges"]=[
+            {"start":0,"length":6,"style":1},{"start":0,"length":6,"style":"ITALIC"},
+            {"start":7,"length":6,"style":4},{"start":14,"length":3,"style":5},
+            {"start":14,"length":3,"style":3}]
+        messages[-1]["dateSent"]="invalid"
         messages[4]["revisions"] = [{"chatId":"10","authorId":"1","dateSent":"1699919999000",
             "outgoing":{},"standardMessage":{"text":{"body":"old revision target"}}}]
         messages[129]["standardMessage"]["text"]["body"] = "jump target 129"
@@ -102,6 +107,17 @@ class CoverageTests(unittest.TestCase):
         rows = page.locator("#messages article.message")
         expect(rows).to_have_count(100,timeout=15000)
         expect(page.locator("#results")).to_contain_text("350 matching messages")
+        expect(rows.first.locator(".format-bold.format-italic")).to_have_text("shared")
+        expect(rows.first.locator(".format-strikethrough")).to_have_text("needle")
+        spoiler=rows.first.locator(".format-monospace.format-spoiler")
+        expect(spoiler).to_have_text("000")
+        expect(spoiler).to_have_css("color","rgba(0, 0, 0, 0)")
+        page.locator("#conceal-spoilers").uncheck()
+        expect(spoiler).not_to_have_css("color","rgba(0, 0, 0, 0)")
+        page.locator("#conceal-spoilers").check()
+        rows.first.get_by_text("Message information",exact=True).click()
+        expect(rows.first.locator(".message-info")).to_contain_text("Sent (UTC milliseconds)")
+        rows.first.get_by_text("Message information",exact=True).click()
         expect(page.locator("#notice")).to_contain_text("Incomplete interpretation.")
         expect(page.locator("#notice")).to_contain_text("This view is not anonymized.")
         expect(page.locator("#conversation option")).to_have_count(3)
@@ -148,6 +164,11 @@ class CoverageTests(unittest.TestCase):
         expect(revision).to_have_count(1)
         expect(revision).to_be_focused()
         expect(revision.locator(".body")).to_have_text("old revision target")
+        page.locator("#conversation").select_option(label="Synthetic Beta (180)")
+        page.locator("#query").fill("shared needle 349")
+        page.locator("#apply").click()
+        expect(rows).to_have_count(1)
+        expect(rows.first.locator(".time")).to_have_text("Invalid source timestamp")
         for scheme, color in (("light","rgb(255, 255, 255)"),("dark","rgb(21, 25, 31)")):
             page.emulate_media(color_scheme=scheme)
             expect(page.locator("body")).to_have_css("background-color",color)

@@ -312,12 +312,17 @@ class Projection:
         if text != item.get("body"):
             return []
         result = []
+        styles = ("NONE", "BOLD", "ITALIC", "SPOILER", "STRIKETHROUGH", "MONOSPACE")
         for value in item.get("body_ranges", []):
-            if (isinstance(value, dict) and type(value.get("start")) is int
-                    and type(value.get("length")) is int
-                    and isinstance(value.get("style"), str)
-                    and value.get("style") in {"BOLD", "ITALIC", "SPOILER", "STRIKETHROUGH", "MONOSPACE"}):
-                result.append({"start": value["start"], "length": value["length"], "style": value["style"]})
+            if not isinstance(value, dict):
+                continue
+            style = value.get("style")
+            if type(style) is int and 0 <= style < len(styles):
+                style = styles[style]
+            start, length = value.get("start", 0), value.get("length", 0)
+            if (type(start) is int and type(length) is int and start >= 0 and length >= 0
+                    and isinstance(style, str) and style in styles[1:]):
+                result.append({"start": start, "length": length, "style": style})
         return result
 
     def _attachment(self, ref, index):

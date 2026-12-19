@@ -86,6 +86,23 @@ class ProjectionTests(unittest.TestCase):
             Projection(lambda: iter(records), ProjectionPolicy((namespace + ":conversation:99",)),
                        source_complete=True)
 
+    def test_numeric_formatting_normalized_without_text_changes(self):
+        namespace,records=fixture()
+        selected=next(r for r in records if r.kind=="chatItem" and r.payload["chat_id"]=="10")
+        selected.payload["body_ranges"]=[{"start":0,"length":2,"style":1},
+                                         {"start":2,"length":2,"style":"ITALIC"},
+                                         {"start":4,"length":2,"style":3},
+                                         {"start":6,"length":2,"style":4},
+                                         {"start":8,"length":2,"style":5}]
+        policy=ProjectionPolicy((namespace+":conversation:10",))
+        row=list(Projection(lambda:iter(records),policy,source_complete=True).messages())[0]
+        self.assertEqual(row["body"],"selected text")
+        self.assertEqual([r["style"] for r in row["body_ranges"]],
+                         ["BOLD","ITALIC","SPOILER","STRIKETHROUGH","MONOSPACE"])
+        redacted=Projection(lambda:iter(records),ProjectionPolicy(policy.conversation_ids,
+                            redact_literals=("selected",)),source_complete=True)
+        self.assertEqual(list(redacted.messages())[0]["body_ranges"],[])
+
     def test_replay_mutation_invalidates_projection(self):
         namespace, records = fixture()
         view = Projection(lambda: iter(records), ProjectionPolicy((namespace + ":conversation:10",)),

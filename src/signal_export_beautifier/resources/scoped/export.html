@@ -11,7 +11,9 @@
 <script src="viewer.js" defer></script>
 </head>
 <body>
-<header><h1>Signal archive</h1><p id="notice" role="status"></p></header>
+<header><h1>Signal archive</h1><p id="notice" role="status"></p>
+<label class="viewer-setting"><span><input id="conceal-spoilers" type="checkbox" checked> Conceal spoilers</span></label>
+<p class="variant">Spoiler concealment affects display only; text remains in the archive and search index.</p></header>
 <div class="layout">
 <aside aria-label="Conversations"><h2>Conversations</h2><label for="conversation">Select conversation</label><select id="conversation"></select><p id="summary"></p></aside>
 <main>

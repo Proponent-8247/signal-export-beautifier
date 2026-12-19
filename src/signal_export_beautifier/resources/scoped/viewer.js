@@ -45,7 +45,11 @@
   }
   function stamp(value) {
     const ms=value && value.utc_ms, d=dateOf(ms);
-    return d ? formatter.format(d) : ms ? "UTC milliseconds: "+ms : "Time not exported";
+    if(d)return formatter.format(d);
+    if(ms)return "UTC milliseconds: "+ms;
+    if(value?.status==="invalid")return "Invalid source timestamp";
+    if(value?.status==="ambiguous")return "Ambiguous source timestamp";
+    return "Time not exported";
   }
   function chunk(number) {
     if (!Number.isInteger(number)||number<0||number>=view.chunk_count) return Promise.reject(Error("Invalid chunk"));
@@ -329,6 +333,93 @@
     }
     node.append(details);
   }
+  const formatStyles = new Map([
+    ["BOLD","format-bold"],["ITALIC","format-italic"],["STRIKETHROUGH","format-strikethrough"],
+    ["MONOSPACE","format-monospace"],["SPOILER","format-spoiler"]
+  ]);
+  function formattedBody(body,ranges) {
+    const node=text("p","","body");
+    const edges=new Map();
+    const add=(offset,style,delta)=>{
+      if(!edges.has(offset))edges.set(offset,new Map());
+      const group=edges.get(offset);
+      group.set(style,(group.get(style)||0)+delta);
+    };
+    // JavaScript string offsets are UTF-16 code units, matching the source.
+    for(const range of ranges) {
+      const style=formatStyles.get(range.style),start=range.start,end=Math.min(body.length,start+range.length);
+      if(!style||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||start>=end)continue;
+      add(start,style,1);add(end,style,-1);
+    }
+    const counts=new Map();
+    let start=0;
+    const append=end=>{
+      if(end<=start)return;
+      const classes=[...formatStyles.values()].filter(style=>(counts.get(style)||0)>0);
+      if(classes.length)node.append(text("span",body.slice(start,end),classes.join(" ")));
+      else node.append(document.createTextNode(body.slice(start,end)));
+      start=end;
+    };
+    for(const offset of [...edges.keys()].sort((a,b)=>a-b)) {
+      append(offset);
+      for(const [style,delta] of edges.get(offset))counts.set(style,(counts.get(style)||0)+delta);
+    }
+    append(body.length);
+    return node;
+  }
+  function collection(parent,label,items,render,alwaysLazy=false) {
+    if(!items.length)return;
+    const limit=16;
+    if(items.length<=limit&&!alwaysLazy){for(const item of items)render(parent,item);return;}
+    const details=document.createElement("details");
+    details.className="collection";
+    details.append(text("summary",label+" ("+items.length+")"));
+    const panel=document.createElement("div");
+    details.append(panel);parent.append(details);
+    let page=0;
+    function show() {
+      if(closePreview)closePreview();
+      panel.replaceChildren();
+      const start=page*limit,end=Math.min(start+limit,items.length);
+      const nav=document.createElement("nav");
+      nav.setAttribute("aria-label",label+" pages");
+      const previous=text("button","Previous "+label.toLowerCase()),next=text("button","Next "+label.toLowerCase());
+      previous.type=next.type="button";previous.disabled=page===0;next.disabled=end===items.length;
+      previous.addEventListener("click",()=>{page--;show();});
+      next.addEventListener("click",()=>{page++;show();});
+      const status=text("span",(start+1)+"–"+end+" of "+items.length,"variant");
+      status.setAttribute("role","status");nav.append(previous,status,next);
+      panel.append(nav);
+      for(const item of items.slice(start,end))render(panel,item);
+    }
+    details.addEventListener("toggle",()=>{
+      if(!details.isConnected)return;
+      if(details.open)show();
+      else {if(closePreview)closePreview();panel.replaceChildren();}
+    });
+  }
+  function messageInfo(node,m) {
+    const info=document.createElement("details");info.className="message-info";
+    info.append(text("summary","Message information"));
+    const list=document.createElement("dl");
+    info.append(list);
+    info.addEventListener("toggle",()=>{
+      if(!info.isConnected)return;
+      list.replaceChildren();
+      if(!info.open)return;
+      const add=(label,value)=>list.append(text("dt",label),text("dd",value==null?"Not available":value));
+      add("Scoped message ID",m.id);add("Conversation",conversations.get(m.conversation_id));
+      add("Sender",sender(m.author_id));add("Direction",m.direction);
+      add("Record type",m.variant);add("Interpretation",m.interpretation||"See parent record");
+      for(const [label,value] of [["Sent",m.sent],["Received",m.received],["Server sent",m.server_sent]]) {
+        if(value){add(label,stamp(value));if(value.utc_ms!==null)add(label+" (UTC milliseconds)",value.utc_ms);}
+      }
+      add("Attachments",m.attachments.length);add("Reactions",m.reactions.length);add("Revisions",m.revisions.length);
+      if(m.quote?.target_id)add("Quoted message ID",m.quote.target_id);
+      if(m.event?.target_id)add("Event target ID",m.event.target_id);
+    });
+    node.append(info);
+  }
   function message(m,revision=false,highlight=null) {
     const node=document.createElement(revision?"div":"article");
     node.className=revision?"revision":"message"+(m.direction==="outgoing"?" outgoing":"");
@@ -337,42 +428,46 @@
     if(m.variant!=="standardMessage")node.append(text("div",m.variant,"variant"));
     if(m.interpretation==="incomplete")node.append(text("p","Partially interpreted record","warning"));
     if(m.quote) {
-      const q=text("blockquote",m.quote.body||"Quoted content unavailable","quote");
+      const q=text("blockquote",m.quote.body??"Quoted content unavailable","quote");
+      if(m.quote.author_id||m.quote.sent)q.append(text("p",sender(m.quote.author_id)+" · "+stamp(m.quote.sent),"variant"));
       if(m.quote.target_id&&location.has(m.quote.target_id)) {
         const button=text("button","Jump to quoted message");button.type="button";
         button.addEventListener("click",()=>jump(m.quote.target_id));q.append(text("br",""),button);
       }
       node.append(q);
     }
-    if(m.body!==null)node.append(text("p",m.body,"body"));
+    if(m.body!==null)node.append(formattedBody(m.body,m.body_ranges));
     if(m.poll) {
       node.append(text("p",m.poll.question));
-      const list=document.createElement("ul");
-      m.poll.options.forEach((v,i)=>{
-        const li=text("li",v);
-        for(const vote of m.poll.votes[i])li.append(text("div",sender(vote.recipient_id)+": "+(vote.count===null?"Unknown":vote.count)+" vote(s)"));
-        list.append(li);
+      const list=document.createElement("div");
+      collection(list,"Poll options",m.poll.options.map((label,i)=>({label,votes:m.poll.votes[i]})),(host,option)=>{
+        const entry=text("div",option.label,"poll-option");
+        collection(entry,"Votes",option.votes,(target,vote)=>target.append(text("div",sender(vote.recipient_id)+": "+(vote.count===null?"Unknown":vote.count)+" vote(s)")));
+        host.append(entry);
       });node.append(list);
     }
-    if(m.event)node.append(text("p",[m.event.type,m.event.call_type,m.event.direction,m.event.state,m.event.simple_type,m.event.duration_ms===undefined?null:m.event.duration_ms+" ms"].filter(Boolean).join(" · ")));
+    if(m.event) {
+      node.append(text("p",[m.event.type,m.event.call_type,m.event.direction,m.event.state,m.event.simple_type,m.event.duration_ms===undefined?null:m.event.duration_ms+" ms"].filter(Boolean).join(" · ")));
+      for(const [label,value] of [["Call started",m.event.started],["Call ended",m.event.ended]])if(value)node.append(text("p",label+": "+stamp(value),"variant"));
+    }
     if(m.event&&m.event.target_status) {
       if(m.event.target_id&&location.has(m.event.target_id)) {
         const button=text("button","Jump to event target");button.type="button";
         button.addEventListener("click",()=>jump(m.event.target_id));node.append(button);
       }else node.append(text("p","Event target unavailable","warning"));
     }
-    if(m.event&&m.event.updates)for(const update of m.event.updates) {
-      const details=text("p",update.type);
-      for(const actor of update.actors)details.append(text("div",actor.role+": "+sender(actor.recipient_id)));
-      node.append(details);
-    }
-    for(const a of m.attachments)download(node,a);
-    for(const reaction of m.reactions)node.append(text("span",reaction.emoji+" · "+sender(reaction.author_id),"reaction"));
-    if(m.delivery&&m.delivery.length) {
-      const info=document.createElement("details");info.append(text("summary","Delivery details"));
-      for(const d of m.delivery)info.append(text("p",sender(d.recipient_id)+": "+(d.state||"Unknown")));
-      node.append(info);
-    }
+    if(m.event?.updates)collection(node,"Group updates",m.event.updates,(host,update)=>{
+      const details=text("div",update.type);
+      collection(details,"Participants",update.actors,(target,actor)=>target.append(text("div",actor.role+": "+sender(actor.recipient_id))));
+      host.append(details);
+    });
+    collection(node,"Attachments",m.attachments,download);
+    collection(node,"Reactions",m.reactions,(host,reaction)=>{
+      const chip=text("span",(reaction.emoji??"Unknown reaction")+" · "+sender(reaction.author_id)+" · "+stamp(reaction.sent),"reaction");
+      host.append(chip);
+    });
+    if(m.delivery)collection(node,"Delivery details",m.delivery,(host,d)=>host.append(text("p",sender(d.recipient_id)+": "+(d.state||"Unknown")+" · "+stamp(d.time))),true);
+    messageInfo(node,m);
     if(!revision&&m.revisions.length)history(node,m,highlight);
     return node;
   }
@@ -426,6 +521,9 @@
     for(const id of ["query","sender","from-date","to-date","kind"])el(id).value="";
     filters(true,id);
   }
+  const spoilerToggle=el("conceal-spoilers");
+  const updateSpoilers=()=>document.documentElement.classList.toggle("conceal-spoilers",spoilerToggle.checked);
+  spoilerToggle.addEventListener("change",updateSpoilers);updateSpoilers();
   option(el("conversation"),"","All conversations");
   for(const c of view.conversations)option(el("conversation"),c.id,c.title+" ("+c.message_count+")");
   option(el("sender"),"","All senders");
