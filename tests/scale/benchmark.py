@@ -27,7 +27,7 @@ def row(value):
     return json.dumps(value,separators=(",",":")).encode()+b"\n"
 
 
-def make_source(path, messages, media_bytes):
+def make_source(path, messages, media_bytes, attachment_every=0):
     path.mkdir()
     (path/"metadata.json").write_bytes(b'{"version":1}\n')
     attachments = []
@@ -58,16 +58,35 @@ def make_source(path, messages, media_bytes):
                                 "plaintextHash":base64.b64encode(digest.digest()).decode()}}})
             remaining_total -= size
             number += 1
+    attachment_refs=0
     with (path/"main.jsonl").open("wb") as stream:
-        for item in [{"version":"1"},{"recipient":{"id":"1","self":{}}},
-                     {"chat":{"id":"2","recipientId":"1"}}]:
-            stream.write(row(item))
+        header=[{"version":"1"},{"recipient":{"id":"1","self":{}}},
+                {"chat":{"id":"2","recipientId":"1"}}]
+        if attachment_every:
+            header.extend([{"recipient":{"id":"3","contact":{"profileGivenName":"Synthetic peer"}}},
+                           {"chat":{"id":"3","recipientId":"3"}}])
+        for item in header:stream.write(row(item))
         for i in range(messages):
-            message = {"text":{"body":f"Synthetic record {i:09d}"}}
-            if i == 0 and attachments:
-                message["attachments"] = attachments
-            stream.write(row({"chatItem":{"chatId":"2","authorId":"1","outgoing":{},
-                "dateSent":str(1700000000000+i),"standardMessage":message}}))
+            chat="3" if attachment_every and i%2 else "2"
+            message={"text":{"body":f"Synthetic record {i:09d}"}}
+            item={"chatId":chat,"authorId":"1","outgoing":{},
+                  "dateSent":str(1700000000000+i),"standardMessage":message}
+            if attachments:
+                if attachment_every:
+                    if i%attachment_every==0:
+                        message["attachments"]=[attachments[(i//attachment_every)%len(attachments)]]
+                        attachment_refs+=1
+                    if i%100==0:
+                        item["revisions"]=[{"chatId":chat,"authorId":"1","outgoing":{},
+                            "dateSent":str(1699999000000+i),"standardMessage":{
+                            "text":{"body":f"Synthetic historical record {i:09d}"},
+                            "attachments":[attachments[i%len(attachments)]]}}]
+                        attachment_refs+=1
+                elif i==0:
+                    message["attachments"]=attachments
+                    attachment_refs+=len(attachments)
+            stream.write(row({"chatItem":item}))
+    return attachment_refs,len(attachments)
 
 
 def main():
@@ -77,14 +96,15 @@ def main():
     parser.add_argument("--max-rss-mib",type=int,required=True)
     parser.add_argument("--work-root",type=Path)
     parser.add_argument("--browser",action="store_true",help="Measure offline Chromium/Firefox UI latency")
+    parser.add_argument("--attachment-every",type=int,default=0,help="Distribute references across messages and revisions; 0 preserves sparse fixture")
     args=parser.parse_args()
-    if args.messages<1 or args.media_bytes<0 or args.max_rss_mib<1:
+    if args.messages<1 or args.media_bytes<0 or args.max_rss_mib<1 or args.attachment_every<0:
         parser.error("invalid workload")
     if platform.system()!="Linux":
         parser.error("this measurement uses Linux ru_maxrss units")
     root=args.work_root or Path(tempfile.gettempdir())
     root=root.resolve()
-    report={"messages":args.messages,"media_bytes":args.media_bytes,
+    report={"messages":args.messages,"media_bytes":args.media_bytes,"attachment_every":args.attachment_every,
             "rss_limit_mib":args.max_rss_mib,"python":platform.python_version(),
             "platform":platform.platform(),"logical_cpus":os.cpu_count(),
             "available_cpus":len(os.sched_getaffinity(0)),
@@ -95,7 +115,8 @@ def main():
         base=Path(name)
         source,archive,view=base/"source",base/"archive",base/"view"
         start=time.monotonic()
-        make_source(source,args.messages,args.media_bytes)
+        references,unique=make_source(source,args.messages,args.media_bytes,args.attachment_every)
+        report.update(attachment_references=references,unique_media_objects=unique)
         report["fixture_seconds"]=time.monotonic()-start
         start=time.monotonic()
         _, result=build_archive(source,archive)
@@ -109,8 +130,8 @@ def main():
             raise AssertionError(result.status)
         report["verify_seconds"]=time.monotonic()-start
         start=time.monotonic()
-        chat=result.manifest["namespace"]+":conversation:2"
-        derivative=export_bundle(archive,view,ProjectionPolicy((chat,),include_media=bool(args.media_bytes)), original_source=source)
+        chats=tuple(result.manifest["namespace"]+":conversation:"+n for n in (("2","3") if args.attachment_every else ("2",)))
+        derivative=export_bundle(archive,view,ProjectionPolicy(chats,include_media=bool(args.media_bytes)), original_source=source)
         if derivative.status!="valid-complete":
             raise AssertionError(derivative.status)
         report["export_seconds"]=time.monotonic()-start
@@ -132,7 +153,7 @@ def main():
             raise SystemExit("RSS budget exceeded")
         if args.browser:
             from browser_latency import measure
-            for result in measure(view,args.messages,args.media_bytes):
+            for result in measure(view,args.messages,references):
                 print(json.dumps({"browser_result":result},sort_keys=True),flush=True)
                 if not result["within_limits"]:
                     raise SystemExit("browser scale budget exceeded")

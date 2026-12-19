@@ -1,5 +1,7 @@
 """Measure real offline browser latency on the generated full-size view."""
 import math
+import os
+import subprocess
 import time
 from playwright.sync_api import sync_playwright
 
@@ -21,7 +23,33 @@ def wait_rows(rows, count, first=None, timeout=15):
     raise AssertionError(f"Expected {count} rendered message rows and matching first body")
 
 
-def measure(view,count,media_bytes):
+def browser_tree_rss_mib():
+    # Sum RSS of the automation driver's descendants, not the Python process.
+    # Shared pages may be counted more than once; this is a conservative sample,
+    # not a unique-memory measurement or process-lifetime peak.
+    tree={}
+    for line in subprocess.check_output(["ps","-eo","pid=,ppid=,rss="],text=True).splitlines():
+        pid,parent,rss=map(int,line.split())
+        tree.setdefault(parent,[]).append((pid,rss))
+    pending=[os.getpid()]
+    total=0
+    while pending:
+        for child,rss in tree.get(pending.pop(),[]):
+            total+=rss
+            pending.append(child)
+    return total/1024
+
+
+def wait_gallery(page,cards,count,marker,timeout=15):
+    deadline=time.perf_counter()+timeout
+    while time.perf_counter()<deadline:
+        if cards.count()==count and marker in page.locator("#attachment-results").inner_text():
+            return
+        time.sleep(.005)
+    raise AssertionError("Gallery count or position did not match the scale fixture")
+
+
+def measure(view,count,expected_attachments):
     if count<10000:
         raise ValueError("latency workload requires at least 10000 messages")
     with sync_playwright() as api:
@@ -59,27 +87,42 @@ def measure(view,count,media_bytes):
                         max_rows=max(max_rows,page.locator("#messages article.message, #messages .revision").count())
                     gallery_start=time.perf_counter()
                     page.locator("#show-attachments").click()
-                    expected_attachments=math.ceil(media_bytes/(1024**3))
                     cards=page.locator("#attachments .attachment-card")
-                    deadline=time.perf_counter()+15
-                    while time.perf_counter()<deadline:
-                        if (cards.count()==expected_attachments and
-                                f"{expected_attachments} matching attachments" in page.locator("#attachment-results").inner_text()):
-                            break
-                        time.sleep(.005)
-                    else:
-                        raise AssertionError("Gallery count did not match the scale fixture")
+                    first_count=min(100,expected_attachments)
+                    wait_gallery(page,cards,first_count,f"{expected_attachments} matching attachments")
                     gallery_ms=(time.perf_counter()-gallery_start)*1000
                     gallery_rows=cards.count()
+                    gallery_pages, gallery_filters=[],[]
+                    browser_rss=[browser_tree_rss_mib()]
+                    pages=max(1,math.ceil(expected_attachments/100))
+                    for n in range(20):
+                        index=(pages-1)*n//19
+                        page.locator("#attachment-page").fill(str(index+1))
+                        start=time.perf_counter()
+                        page.locator("#attachment-go").click()
+                        wait_gallery(page,cards,min(100,max(0,expected_attachments-index*100)),f"Page {index+1} of {pages}")
+                        gallery_pages.append((time.perf_counter()-start)*1000)
+                        if n%5==0:browser_rss.append(browser_tree_rss_mib())
+                    for n in range(10):
+                        page.locator("#attachment-type").select_option("unavailable")
+                        wait_gallery(page,cards,0,"0 matching attachments")
+                        start=time.perf_counter()
+                        page.locator("#attachment-type").select_option("file")
+                        wait_gallery(page,cards,first_count,f"{expected_attachments} matching attachments")
+                        gallery_filters.append((time.perf_counter()-start)*1000)
                     page.locator("#attachment-page-size").select_option("500")
                     wait_rows(cards,min(500,expected_attachments))
                     gallery_selected_rows=cards.count()
+                    browser_rss.append(browser_tree_rss_mib())
                     if expected_attachments:
                         cards.first.get_by_role("button",name="Jump to message").click()
                         wait_rows(rows,100,"Synthetic record 000000000")
                     result={"engine":engine,"version":browser.version,"samples":len(search),
                             "startup_ms":startup,"search_p95_ms":p95(search),
                             "page_p95_ms":p95(page_times),"max_message_rows":max_rows,
-                            "page_errors":len(errors),"gallery_ms":gallery_ms,"gallery_rows":gallery_rows,"gallery_selected_rows":gallery_selected_rows}
+                            "page_errors":len(errors),"gallery_ms":gallery_ms,"gallery_rows":gallery_rows,
+                            "gallery_selected_rows":gallery_selected_rows,"gallery_attachment_references":expected_attachments,
+                            "gallery_page_p95_ms":p95(gallery_pages),"gallery_filter_p95_ms":p95(gallery_filters),
+                            "browser_tree_sampled_rss_mib":max(browser_rss)}
                     result["within_limits"]=result["search_p95_ms"]<=1000 and result["page_p95_ms"]<=500 and max_rows<=500 and gallery_rows<=100 and gallery_selected_rows<=500 and not errors
                     yield result

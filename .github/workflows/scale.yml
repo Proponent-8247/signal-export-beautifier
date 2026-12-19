@@ -22,10 +22,12 @@ jobs:
             media: 1073741824
             rss: 1024
             browser: true
+            attachment_every: 5
           - messages: 1000000
             media: 10737418240
             rss: 2048
             browser: false
+            attachment_every: 0
     env:
       PYTHONPATH: src
       PYTHONUTF8: '1'
@@ -51,4 +53,4 @@ jobs:
           set -euo pipefail
           args=()
           if [ "${{ matrix.browser }}" = "true" ]; then args+=(--browser); fi
-          python tests/scale/benchmark.py --messages ${{ matrix.messages }} --media-bytes ${{ matrix.media }} --max-rss-mib ${{ matrix.rss }} "${args[@]}"
+          python tests/scale/benchmark.py --messages ${{ matrix.messages }} --media-bytes ${{ matrix.media }} --max-rss-mib ${{ matrix.rss }} --attachment-every ${{ matrix.attachment_every }} "${args[@]}"
