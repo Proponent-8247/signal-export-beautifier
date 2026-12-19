@@ -1,4 +1,4 @@
-name: Draft dev42 testing archive
+name: Draft dev43 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: 3aeea2eb7d7720f550f04920ebfb09212ec48a38
-      TAG: v1.0.0.dev42-test
-      ROOT: signal-export-beautifier-1.0.0.dev42
+      CANDIDATE: acecbe58a32f0b8d900b722d09dffbee15ee8bc1
+      TAG: v1.0.0.dev43-test
+      ROOT: signal-export-beautifier-1.0.0.dev43
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: 3aeea2eb7d7720f550f04920ebfb09212ec48a38
+          ref: acecbe58a32f0b8d900b722d09dffbee15ee8bc1
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev42 - testing preview" \
+            --draft --prerelease --title "v1.0.0.dev43 - testing preview" \
             --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers. Plan detects incompatible private archives before source hashing and the interactive builder selects a fresh sibling without modifying previous archives. Integrity and explicit incomplete interpretation gates remain unchanged. Includes dev41 Signal-style interface and automatic media previews. Exact candidate CI and independent acceptance pending. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
