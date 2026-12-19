@@ -3,12 +3,15 @@ import asyncio
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 from textual.widgets import Button, Checkbox, Input, OptionList, Select, SelectionList, Static
 
-from signal_export_beautifier.tui import create_app, _local_label
+from signal_export_beautifier.tui import create_app, _local_label, _picker_directory
+from signal_export_beautifier.securefs import SecureRoot
+from signal_export_beautifier.pathrules import UnsafePathError
 from signal_export_beautifier.generation import build_archive, verify_current
 from signal_export_beautifier.verify_derivative import verify_derivative
 
@@ -56,7 +59,7 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         await pilot.press("enter")
         for _ in range(100):
             await pilot.pause(0.05)
-            if getattr(app.screen, "current", None) is not None:
+            if getattr(app.screen, "current", None) is not None and not app.screen.loading:
                 return app.screen
         self.fail("Picker did not open a local folder")
 
@@ -69,7 +72,7 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         await pilot.press("enter")
         for _ in range(100):
             await pilot.pause(0.05)
-            if app.screen is not screen or screen.current==path:
+            if app.screen is not screen or (screen.current==path and not screen.loading):
                 return
         self.fail("Picker entry was not selected")
 
@@ -128,6 +131,75 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"picker-use")
             await self.press(app,pilot,"verify-view")
             self.assertIn("Verified: verify-view",app.status_message)
+
+    async def test_picker_unsafe_siblings_and_literal_names(self):
+        fixture(self.source)
+        # NFC validation must still fail closed for an archive inventory.
+        (self.base/"e\u0301.txt").write_text("synthetic", encoding="utf-8")
+        invisible = self.base/"test\u200bname"
+        plain = self.base/"test name"
+        invisible.mkdir()
+        plain.mkdir()
+        with SecureRoot(self.base) as root:
+            with self.assertRaises(UnsafePathError):
+                root.listdir()
+        names = _picker_directory(self.base, True)
+        self.assertIn(("folder", self.source), names)
+        self.assertIn(("folder", invisible), names)
+        self.assertIn(("folder", plain), names)
+        app=create_app()
+        async with app.run_test(size=(60,20)) as pilot:
+            app.query_one("#source", Input).value=str(self.base)
+            picker=await self.open_picker(app,pilot,"source")
+            options=picker.query_one("#picker-entries",OptionList)
+            self.assertGreaterEqual(options.region.height,4)
+            prompts=[str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
+            self.assertTrue(any(r"\u200b" in prompt for prompt in prompts),prompts)
+            await self.pick_entry(app,pilot,self.source)
+            await self.press(app,pilot,"picker-use")
+            self.assertEqual(app.query_one("#source",Input).value,str(self.source))
+
+    async def test_picker_cancel_during_slow_listing(self):
+        fixture(self.source)
+        entered=threading.Event()
+        release=threading.Event()
+        def slow(path,source):
+            entered.set()
+            if not release.wait(10):
+                raise OSError("synthetic timeout")
+            return [("folder", self.source)]
+        app=create_app()
+        with patch("signal_export_beautifier.tui._picker_directory",side_effect=slow):
+            async with app.run_test(size=(80,24)) as pilot:
+                app.query_one("#source",Input).value=str(self.base)
+                app.query_one("#browse-source",Button).focus()
+                await pilot.press("enter")
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait,5))
+                    picker=app.screen
+                    self.assertTrue(picker.loading)
+                    self.assertTrue(picker.query_one("#picker-use",Button).disabled)
+                    await asyncio.wait_for(pilot.press("escape"),timeout=3)
+                    await pilot.pause()
+                    self.assertIsNot(app.screen,picker)
+                    self.assertEqual(app.query_one("#source",Input).value,str(self.base))
+                finally:
+                    release.set()
+                await pilot.pause()
+                self.assertEqual(app.query_one("#source",Input).value,str(self.base))
+
+    async def test_invalid_manual_path_is_recoverable(self):
+        fixture(self.source)
+        app=create_app()
+        async with app.run_test(size=(80,24)) as pilot:
+            self.set_paths(app)
+            app.query_one("#source",Input).value="~seb-no-such-user-9d58f"
+            await self.press(app,pilot,"plan")
+            self.assertIn("valid local path",app.status_message)
+            self.assertFalse(app.busy)
+            self.set_paths(app)
+            await self.press(app,pilot,"plan")
+            self.assertIsNotNone(app.plan)
 
     async def test_guided_scope_and_digest_pins(self):
         fixture(self.source)

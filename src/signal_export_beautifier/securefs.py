@@ -1,6 +1,7 @@
 """Read-only source capability, independent of canonical and rendering code."""
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 import os
@@ -98,22 +99,39 @@ class SecureRoot:
             with self._open(parts, False):
                 return "file"
 
-    def listdir(self, name: str | None = None) -> tuple[str, ...]:
-        parts = () if name is None else relative_parts(name)
+    def _verified_names(self, parts) -> tuple[str, ...]:
         with self._open(parts, True) as handle:
             names = handle.listdir()
-            normalized: set[str] = set()
-            for entry in names:
-                portable_component(entry)
-                folded = entry.casefold()
-                if folded in normalized:
-                    raise UnsafePathError("case-colliding directory entries")
-                normalized.add(folded)
             self.verify_root()
             with self._open(parts, True) as current:
                 if current.identity != handle.identity:
                     raise SourceChangedError("source directory identity changed")
             return tuple(sorted(names))
+
+    def listdir(self, name: str | None = None) -> tuple[str, ...]:
+        names = self._verified_names(() if name is None else relative_parts(name))
+        normalized: set[str] = set()
+        for entry in names:
+            portable_component(entry)
+            folded = entry.casefold()
+            if folded in normalized:
+                raise UnsafePathError("case-colliding directory entries")
+            normalized.add(folded)
+        return names
+
+    def browse_names(self) -> tuple[str, ...]:
+        """Presentation only: omit unsafe/ambiguous siblings, never inventory data."""
+        names = self._verified_names(())
+        counts = Counter(name.casefold() for name in names)
+        safe = []
+        for name in names:
+            try:
+                portable_component(name)
+            except UnsafePathError:
+                continue
+            if counts[name.casefold()] == 1:
+                safe.append(name)
+        return tuple(safe)
 
 
 def preflight_destination(source: SecureRoot, destination: Path) -> None:

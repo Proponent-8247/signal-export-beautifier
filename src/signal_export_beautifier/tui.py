@@ -31,7 +31,10 @@ def _local_label(value, limit=120):
 def _path(value):
     if not value.strip():
         raise ValueError("Enter the required path.")
-    return str(Path(value).expanduser().absolute())
+    try:
+        return str(Path(value).expanduser().absolute())
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("Enter a valid local path; home folder expansion failed.") from None
 
 
 def _picker_roots():
@@ -49,7 +52,7 @@ def _picker_directory(path, source):
     """List one local directory through the existing read-only capability."""
     entries = []
     with SecureRoot(path) as root:
-        names = root.listdir()
+        names = root.browse_names()
         for name in names:
             child = path / name
             try:
@@ -113,7 +116,7 @@ def create_app():
     # Keep the CLI and all core imports usable without the optional packages.
     from rich.text import Text
     from textual.app import App, ComposeResult
-    from textual.containers import Horizontal, Vertical, VerticalScroll
+    from textual.containers import Grid, Horizontal, VerticalScroll
     from textual.screen import ModalScreen
     from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, OptionList, Select, SelectionList, Static
     from textual.widgets.option_list import Option
@@ -125,7 +128,7 @@ def create_app():
         #picker-dialog { width: 94%; height: 92%; padding: 0 1;
                          border: solid $accent; background: $surface; }
         #picker-location { height: auto; }
-        #picker-entries { height: 1fr; }
+        #picker-entries { height: 1fr; min-height: 4; }
         #picker-error { height: auto; min-height: 1; color: $warning; }
         .picker-note { height: auto; color: $text-muted; }
         .picker-buttons { height: auto; }
@@ -138,16 +141,19 @@ def create_app():
             self.current = None
             self.choices = {}
             self.revision = 0
+            self.loading = False
+            self.closing = False
+            self.navigation_worker = None
 
         def compose(self) -> ComposeResult:
-            with Vertical(id="picker-dialog"):
+            with VerticalScroll(id="picker-dialog"):
                 yield Label("Choose original export" if self.source else "Choose archive or output folder")
                 yield Static("", id="picker-location", markup=False)
                 with Horizontal(classes="picker-buttons"):
                     yield Button("Up", id="picker-up")
                     yield Button("Home", id="picker-home")
                     yield Button("Drives" if os.name == "nt" else "Root", id="picker-roots")
-                yield Static("Enter or click to open. Up: parent; Home: your folder; Drives/Root: starting locations.", classes="picker-note", markup=False)
+                yield Static("Enter/click to open. Up: parent. Home/Drives/Root: starting locations. Unsafe entries omitted.", classes="picker-note", markup=False)
                 yield OptionList(id="picker-entries")
                 if self.source:
                     yield Static("Use folder or choose metadata.json / main.jsonl to select its parent. Cancel leaves the path unchanged.", classes="picker-note", markup=False)
@@ -171,16 +177,39 @@ def create_app():
             options = self.query_one("#picker-entries", OptionList)
             options.clear_options()
             options.add_options([
-                Option(Text(kind + ": " + _local_label(child.name or child.anchor, None)), id=key)
+                Option(Text(kind + ": " + repr(child.name or child.anchor)), id=key)
                 for key, (kind, child) in self.choices.items()
             ])
             self.query_one("#picker-location", Static).update(
-                Text(_local_label(path, None) if path is not None else "Local drives"))
-            self.query_one("#picker-up", Button).disabled = path is None
-            self.query_one("#picker-use", Button).disabled = path is None
+                Text(repr(str(path)) if path is not None else "Local drives"))
+
+        def set_loading(self, loading):
+            self.loading = loading
+            for button in self.query(Button):
+                button.disabled = button.id != "picker-cancel" and (
+                    loading or (self.current is None and
+                                button.id in {"picker-up", "picker-use", "picker-new"}))
+            self.query_one("#picker-entries", OptionList).disabled = loading
             if not self.source:
-                self.query_one("#picker-new", Button).disabled = path is None
-            options.focus()
+                self.query_one("#picker-name", Input).disabled = loading
+
+        def navigate(self, operation, *args):
+            if self.loading or self.closing:
+                return
+            self.set_loading(True)
+            self.query_one("#picker-cancel", Button).focus()
+            self.navigation_worker = self.run_worker(
+                self.navigation(operation, *args), group="picker", exit_on_error=False)
+
+        async def navigation(self, operation, *args):
+            try:
+                await operation(*args)
+            except (OSError, ValueError, RuntimeError):
+                self.show_error("Cannot browse this location safely. Choose another local folder.")
+            finally:
+                if not self.closing:
+                    self.set_loading(False)
+                    self.query_one("#picker-entries", OptionList).focus()
 
         async def open_folder(self, path):
             self.show_error("Reading folder names ...")
@@ -201,7 +230,7 @@ def create_app():
                 self.show_entries(None, [("drive", root) for root in roots])
                 self.show_error("Choose a local drive." if roots else "No supported local drives.")
 
-        async def on_mount(self):
+        def on_mount(self):
             tips = {
                 "picker-up": "Browse the parent folder.",
                 "picker-home": "Browse your home folder.",
@@ -215,6 +244,9 @@ def create_app():
                 tips["picker-new"] = "Select a new child folder path; Build or Export creates it later."
             for ident, tip in tips.items():
                 self.query_one("#"+ident).tooltip = tip
+            self.navigate(self.initialize)
+
+        async def initialize(self):
             try:
                 if self.initial.strip():
                     path = Path(_path(self.initial))
@@ -231,46 +263,58 @@ def create_app():
             await self.open_roots()
 
         def action_cancel(self):
+            self.closing = True
+            if self.navigation_worker is not None:
+                self.navigation_worker.cancel()
             self.dismiss(None)
 
-        async def on_option_list_option_selected(self, event: OptionList.OptionSelected):
+        def on_option_list_option_selected(self, event: OptionList.OptionSelected):
             event.stop()
+            if self.loading or self.closing:
+                return
             entry = self.choices.get(event.option_id)
             if entry is None:
                 return
             kind, path = entry
             if kind == "source file":
+                self.closing = True
                 self.dismiss(str(path.parent))
             else:
-                await self.open_folder(path)
+                self.navigate(self.open_folder, path)
 
-        async def on_button_pressed(self, event: Button.Pressed):
+        async def open_home(self):
+            await self.open_folder(Path.home())
+
+        async def choose_new(self, parent, name):
+            try:
+                path = await asyncio.to_thread(_picker_new_path, parent, name)
+            except (OSError, ValueError, SourceChangedError):
+                self.show_error("Enter an unused, valid single folder name in a suitable parent.")
+            else:
+                self.closing = True
+                self.dismiss(str(path))
+
+        def on_button_pressed(self, event: Button.Pressed):
             event.stop()
             action = event.button.id
             if action == "picker-cancel":
                 self.action_cancel()
+            elif self.loading or self.closing:
+                return
             elif action == "picker-home":
-                try:
-                    await self.open_folder(Path.home())
-                except (OSError, RuntimeError):
-                    self.show_error("Home folder is unavailable.")
+                self.navigate(self.open_home)
             elif action == "picker-roots":
-                await self.open_roots()
+                self.navigate(self.open_roots)
             elif action == "picker-up" and self.current is not None:
                 if self.current == self.current.parent:
-                    await self.open_roots()
+                    self.navigate(self.open_roots)
                 else:
-                    await self.open_folder(self.current.parent)
+                    self.navigate(self.open_folder, self.current.parent)
             elif action == "picker-use" and self.current is not None:
+                self.closing = True
                 self.dismiss(str(self.current))
             elif action == "picker-new" and self.current is not None and not self.source:
-                try:
-                    path = await asyncio.to_thread(
-                        _picker_new_path, self.current, self.query_one("#picker-name", Input).value)
-                except (OSError, ValueError, SourceChangedError):
-                    self.show_error("Enter a valid, unused single folder name.")
-                else:
-                    self.dismiss(str(path))
+                self.navigate(self.choose_new, self.current, self.query_one("#picker-name", Input).value)
 
     class Builder(App):
         TITLE="Signal Export Beautifier"
@@ -280,8 +324,9 @@ def create_app():
         CSS="""
         Screen { layout: vertical; }
         #form { height: 1fr; padding: 0 1; }
-        .buttons { height: auto; layout: horizontal; }
-        Button { margin-right: 1; min-width: 14; }
+        .buttons { height: auto; grid-size: 2; grid-columns: 1fr 1fr; grid-rows: 3; grid-gutter: 0 1; }
+        .buttons Button { width: 1fr; min-width: 0; margin: 0; }
+        Button { min-width: 14; }
         .path-row { height: auto; }
         .note { height: auto; color: $text-muted; }
         .path-row Input { width: 1fr; }
@@ -313,7 +358,7 @@ def create_app():
                     yield Button("Browse",id="browse-archive")
                 yield Checkbox("Best effort: allow explicitly marked incomplete output",id="best")
                 yield Static("Leave off for strict completeness. Enable only after reviewing missing or unsupported records.", classes="note", markup=False)
-                with Horizontal(classes="buttons"):
+                with Grid(classes="buttons"):
                     yield Button("Plan (read-only)",id="plan")
                     yield Button("Build private archive",id="build",variant="primary")
                     yield Button("Load conversations",id="list")
@@ -321,11 +366,11 @@ def create_app():
                 yield Label("2. Select conversations explicitly (labels are private)")
                 yield Static("Check only conversations to include. Select all or clear the current selection.", classes="note", markup=False)
                 yield SelectionList(id="chats")
-                with Horizontal(classes="buttons"):
+                with Grid(classes="buttons"):
                     yield Button("Select all",id="all")
                     yield Button("Clear selection",id="none")
                 yield Label("3. New derivative destination")
-                yield Static("Separate, shareable output for the selected conversations. Choose a new folder for Export; an existing one for Verify derivative.", classes="note", markup=False)
+                yield Static("Separate output for selected conversations; review before sharing. New folder for Export; existing folder for Verify derivative.", classes="note", markup=False)
                 with Horizontal(classes="path-row"):
                     yield Input(placeholder="New output directory",id="view")
                     yield Button("Browse",id="browse-view")
@@ -341,7 +386,7 @@ def create_app():
                 yield Select([("HTML","html"),("JSONL","jsonl"),("HTML and JSONL","both")],
                              value="html",allow_blank=False,id="format")
                 yield Static("HTML: offline interactive viewer. JSONL: machine-readable messages. Both: create both formats.", classes="note", markup=False)
-                with Horizontal(classes="buttons"):
+                with Grid(classes="buttons"):
                     yield Button("Export selected",id="export",variant="primary")
                     yield Button("Verify archive",id="verify-archive")
                     yield Button("Verify derivative",id="verify-view")
