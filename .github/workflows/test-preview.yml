@@ -1,4 +1,4 @@
-name: Draft dev23 testing archive
+name: Draft dev24 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: dc4a7f30b6cce53280db0eafb091f63d86f53107
-      TAG: v1.0.0.dev23-test
-      ROOT: signal-export-beautifier-1.0.0.dev23
+      CANDIDATE: 666e88fb74ada71070f0edaa7d84cd6e9922ce6a
+      TAG: v1.0.0.dev24-test
+      ROOT: signal-export-beautifier-1.0.0.dev24
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: dc4a7f30b6cce53280db0eafb091f63d86f53107
+          ref: 666e88fb74ada71070f0edaa7d84cd6e9922ce6a
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev23 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. All six candidate CI workflows passed; independent acceptance and production publication remain pending. Use synthetic exports only. No change to main or dev."
+            --draft --prerelease --title "v1.0.0.dev24 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. CPython 3.15 canonical and installed package checks passed on Linux and Windows, including the terminal builder and CLI-only initializer. Other exact candidate verification and independent acceptance remain pending; Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
