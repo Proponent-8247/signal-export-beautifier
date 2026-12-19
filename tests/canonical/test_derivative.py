@@ -39,7 +39,7 @@ class DerivativeTests(unittest.TestCase):
         policy=ProjectionPolicy((self.chat,),include_media=True)
         serial=self.base/"serial"
         one=export_bundle(self.archive,serial,policy,original_source=self.source,multithreading=False)
-        two=export_bundle(self.archive,self.destination,policy,original_source=self.source,multithreading=True)
+        two=export_bundle(self.archive,self.destination,policy,original_source=self.source,multithreading=128)
         self.assertEqual(one.status,"valid-complete")
         self.assertEqual(one.manifest_sha256,two.manifest_sha256)
         self.assertEqual(verify_derivative(self.destination,multithreading=False).manifest_sha256,two.manifest_sha256)

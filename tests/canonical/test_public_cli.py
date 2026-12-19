@@ -25,6 +25,24 @@ class CliTests(unittest.TestCase):
             status=main([str(v) for v in args])
         return status,json.loads(stdout.getvalue()) if stdout.getvalue() else None,stderr.getvalue()
 
+    def test_worker_count_cli_propagates_full_scan_and_recheck(self):
+        fixture(self.source)
+        from signal_export_beautifier.acquisition import map_files
+        with patch("signal_export_beautifier.acquisition.map_files",wraps=map_files) as pool:
+            for switches,expected in (([],8),(["-mt","128"],128),(["--workers","16"],16),
+                                      (["-mt","128","--no-multithreading"],1),(["-mt","1"],1)):
+                pool.reset_mock()
+                code,_,_=self.call("plan","-i",self.source,"-o",self.archive,*switches)
+                self.assertEqual(code,0)
+                self.assertEqual([call.kwargs["multithreading"] for call in pool.call_args_list],[expected,expected])
+            for value in ("0","-1","257","1.5","bad"):
+                pool.reset_mock()
+                with self.assertRaises(SystemExit) as error:
+                    self.call("plan","-i",self.source,"-o",self.archive,"-mt",value)
+                self.assertEqual(error.exception.code,2)
+                pool.assert_not_called()
+        self.assertFalse(self.archive.exists())
+
     def test_serial_cli_and_unsupported_source_profile(self):
         fixture(self.source)
         (self.source/"metadata.json").write_bytes(b'{"version":"2"}')

@@ -1,4 +1,5 @@
 """Troubleshooting protocol uses fixed categories, never exception payloads."""
+from concurrent.futures import ThreadPoolExecutor
 import errno
 from pathlib import Path
 import subprocess
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 from signal_export_beautifier.diagnostics import FAILURES, PHASES, failure_code, parse_activity, activity_description, result_lines
 from signal_export_beautifier.pathrules import UnsafePathError
-from signal_export_beautifier.acquisition import snapshot, map_files, FileActivity
+from signal_export_beautifier.acquisition import snapshot, map_files, FileActivity, worker_count, parse_workers
 from signal_export_beautifier.securefs import SecureRoot, _access_error
 
 
@@ -21,6 +22,8 @@ class DiagnosticsTests(unittest.TestCase):
             (PermissionError("SECRET_CANARY"),"permission-denied"),
             (_access_error(PermissionError(errno.EACCES,"SECRET_CANARY"),"safe failure"),"permission-denied"),
             (_access_error(OSError(errno.EBUSY,"SECRET_CANARY"),"safe failure"),"resource-busy"),
+            (OSError(errno.EMFILE,"SECRET_CANARY"),"resource-exhausted"),
+            (RuntimeError("can\'t start new thread"),"resource-exhausted"),
             (UnsafePathError("destination is inside source"),"overlap"),
             (ValueError("SECRET_CANARY"),"invalid-input"),
         ]:
@@ -65,8 +68,9 @@ class DiagnosticsTests(unittest.TestCase):
             finally:
                 with lock:
                     active-=1
-        with patch("signal_export_beautifier.acquisition.os.cpu_count",return_value=4):
-            self.assertEqual(map_files(work,range(20)),list(range(20)))
+        with patch("signal_export_beautifier.acquisition.ThreadPoolExecutor",wraps=ThreadPoolExecutor) as pool:
+            self.assertEqual(map_files(work,range(20),multithreading=4),list(range(20)))
+            self.assertEqual(pool.call_args.kwargs["max_workers"],4)
             self.assertGreaterEqual(peak,2)
             self.assertLessEqual(peak,4)
             self.assertEqual(active,0)
@@ -75,8 +79,28 @@ class DiagnosticsTests(unittest.TestCase):
                     raise OSError("synthetic worker failure")
                 return work(i+2)
             with self.assertRaises(OSError):
-                map_files(fail,range(20))
+                map_files(fail,range(20),multithreading=4)
             self.assertEqual(active,0)
+
+    def test_default_and_explicit_worker_counts(self):
+        self.assertEqual(worker_count(),8)
+        self.assertEqual(worker_count(False),1)
+        self.assertEqual(parse_workers("128"),128)
+        self.assertEqual(parse_workers("256"),256)
+        for value in (0,-1,257,1.5,"128",None):
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                worker_count(value)
+        for value in ("0","257","1.5","bad"):
+            with self.assertRaises(ValueError):
+                parse_workers(value)
+        with patch("signal_export_beautifier.acquisition.ThreadPoolExecutor",wraps=ThreadPoolExecutor) as pool:
+            self.assertEqual(map_files(abs,range(-140,0)),list(range(140,0,-1)))
+            self.assertEqual(pool.call_args.kwargs["max_workers"],8)
+            self.assertEqual(map_files(abs,range(-140,0),multithreading=128),list(range(140,0,-1)))
+            self.assertEqual(pool.call_args.kwargs["max_workers"],128)
+            pool.reset_mock()
+            self.assertEqual(map_files(abs,[-1],multithreading=1),[1])
+            pool.assert_not_called()
 
     def test_thread_safe_progress_and_new_protocol(self):
         events=[]

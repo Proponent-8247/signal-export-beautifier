@@ -277,10 +277,36 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(toggle.value)
             await self.press(app,pilot,"inspect")
             self.assertIn("multithreading=on",events)
+            self.assertIn("io-workers=8",events)
             toggle.value=False
             await self.press(app,pilot,"inspect")
             self.assertIn("multithreading=off",events)
+            self.assertIn("io-workers=1",events)
             self.assertIn("0 incomplete",app.result_history[0])
+
+    async def test_numeric_worker_override_propagates_to_subprocess(self):
+        fixture(self.source)
+        events=[]
+        app=create_app(trace=events.append,workers=128)
+        async with app.run_test(size=(100,40)) as pilot:
+            self.set_paths(app)
+            app.query_one("#workflow",Select).value="archive"
+            await pilot.pause()
+            toggle=app.query_one("#multithreading",Checkbox)
+            self.assertTrue(toggle.value)
+            with patch("signal_export_beautifier.tui.run_cli",wraps=run_cli) as child:
+                await self.press(app,pilot,"plan")
+                args=child.call_args.args[0]
+                self.assertEqual(args[args.index("-mt")+1],"128")
+                self.assertNotIn("--no-multithreading",args)
+                self.assertIn("io-workers=128",events)
+                toggle.value=False
+                await self.press(app,pilot,"plan")
+                self.assertIn("--no-multithreading",child.call_args.args[0])
+                self.assertIn("io-workers=1",events)
+        serial=create_app(workers=1)
+        async with serial.run_test(size=(100,40)):
+            self.assertFalse(serial.query_one("#multithreading",Checkbox).value)
 
     async def test_inspection_results_persist_across_preflight(self):
         fixture(self.source,unknown=True)
