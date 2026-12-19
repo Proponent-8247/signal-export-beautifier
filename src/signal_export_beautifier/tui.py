@@ -14,8 +14,8 @@ import unicodedata
 from uuid import uuid4
 
 from .canonical import SourceChangedError
-from .derivative import _reject_source_ancestors
-from .diagnostics import FAILURES, PHASES, failure_code, parse_activity
+from .derivative import _reject_source_ancestors, preflight_new_destination
+from .diagnostics import FAILURES, PHASES, failure_code, parse_activity, activity_description, result_lines
 from .pathrules import portable_component
 from .private_workspace import PrivateDirectory, SessionArchive
 from .securefs import SecureRoot, preflight_destination
@@ -86,10 +86,7 @@ def _picker_new_path(parent, name):
 
 def _prepare_workspace(source,view):
     with SecureRoot(source) as original, SecureRoot(view.parent) as parent:
-        preflight_destination(original,view)
-        _reject_source_ancestors(parent)
-        if view.name.casefold() in {name.casefold() for name in parent.listdir()}:
-            raise ValueError("Quick export needs a new output folder.")
+        preflight_new_destination(original,view)
         return SessionArchive.create(parent,original)
 
 
@@ -425,6 +422,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
         .path-row Button { width: 12; min-width: 0; margin: 0 0 0 1; }
         #chats { height: 9; border: solid $accent; }
         #status { height: auto; min-height: 3; padding: 0 1; border-top: solid $accent; }
+        #result-panel { height: 25%; min-height: 3; max-height: 12; border-top: solid $accent; padding: 0 1; }
+        #results { height: auto; }
         #operation-progress { height: 1; display: none; }
         #operation-detail { height: auto; display: none; padding: 0 1; }
         #troubleshoot-note { height: auto; max-height: 2; padding: 0 1; }
@@ -445,6 +444,9 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             self.operation_phase="launch-command"
             self.operation_step=""
             self.activity_text=""
+            self.activity_counters=None
+            self.activity_started=None
+            self.result_history=[]
             self.last_failure=None
             self.last_heartbeat=0
 
@@ -462,10 +464,14 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                     yield Input(placeholder="Existing original export directory",id="source")
                     yield Button("Browse",id="browse-source")
                 yield Label("2. Export destination")
-                yield Static("New folder for HTML/JSONL export, or existing folder for verification. Keep separate from the original and private archive.", classes="note", markup=False)
+                yield Static("For Export, browse to a parent and use a new child name. For Verify, choose an existing output. Keep separate from the original and private archive.", classes="note", markup=False)
                 with Horizontal(classes="path-row"):
                     yield Input(placeholder="New output directory",id="view")
                     yield Button("Browse",id="browse-view")
+                with Grid(classes="buttons"):
+                    yield Button("Inspect source (fast)",id="inspect")
+                    yield Button("Check paths (read-only)",id="preflight")
+                yield Static("Inspect shows record counts and reasons without hashing media. Check paths tests the current workflow destination before processing.", classes="note", markup=False)
                 yield Checkbox("Best effort: allow explicitly marked incomplete output",id="best")
                 yield Static("Leave off for strict completeness. Enable only after reviewing missing or unsupported records.", classes="note", markup=False)
                 with Vertical(id="quick-controls"):
@@ -476,7 +482,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                     yield Static("",id="quick-location",markup=False)
                 with Vertical(id="archival-controls"):
                     yield Label("Private archive (never share)")
-                    yield Static("Reusable full-fidelity working archive: exact source bytes, normalized records, metadata, attachments and integrity hashes. Not the finished HTML/JSONL. Choose a separate folder; retain it for repeated exports.", classes="note", markup=False)
+                    yield Static("Reusable full-fidelity working archive: exact source bytes, normalized records, metadata, attachments and integrity hashes. Not the finished HTML/JSONL. Choose a new or empty folder, or a valid existing archive. Existing permissions are retained; use a trusted location. Retain for repeated exports.", classes="note", markup=False)
                     with Horizontal(classes="path-row"):
                         yield Input(placeholder="Private archive directory",id="archive")
                         yield Button("Browse",id="browse-archive")
@@ -511,6 +517,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                     yield Button("Export selected",id="export",variant="primary")
                     yield Button("Verify derivative",id="verify-view")
                 yield Static("Export: create the selected derivative. Verify: check integrity, not authorship. Recovery (archival mode): inspect generations without changing them.", classes="note", markup=False)
+            with VerticalScroll(id="result-panel"):
+                yield Static("Operation results (scroll to review): no operations yet.",id="results",markup=False)
             if troubleshooting:
                 yield Static("Troubleshooting on. Report: "+(repr(str(report_path)) if report_path else "unavailable; use startup diagnostics."),id="troubleshoot-note",markup=False)
             yield Static("",id="operation-detail",markup=False)
@@ -521,6 +529,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
         def on_mount(self):
             tips = {
                 "workflow": "Quick removes its private working copy; archival retains a reusable full copy.",
+                "inspect": "Read the original record streams and count incomplete reasons; do not scan attachments.",
+                "preflight": "Check the current archive or output destination without hashing or writing.",
                 "prepare": "Plan, build and verify a private working archive, then load conversations.",
                 "discard": "Remove only the working archive created by this session; never delete source or output.",
                 "source": "The original, unmodified Signal export folder.",
@@ -560,7 +570,10 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             detail=self.query_one("#operation-detail",Static)
             bar=self.query_one("#operation-progress",ProgressBar)
             detail.display=bar.display=True
-            seconds=int(monotonic()-self.operation_started)
+            now=monotonic()
+            seconds=int(now-self.operation_started)
+            if self.activity_counters is not None and self.activity_started is not None:
+                self.activity_text=" | "+activity_description(self.activity_counters,now-self.activity_started)
             detail.update(Text(f"{self.operation_name} {self.operation_step} | {PHASES[self.operation_phase]} | {seconds//60}:{seconds%60:02d} elapsed"+self.activity_text))
             if seconds>=self.last_heartbeat+15:
                 self.last_heartbeat=seconds
@@ -570,6 +583,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             if event in PHASES:
                 self.operation_phase=event
                 self.activity_text=""
+                self.activity_counters=None
+                self.activity_started=None
                 trace("phase="+event)
                 self.status("Progress: "+event)
                 self.refresh_progress()
@@ -580,12 +595,10 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                 counters=parse_activity(event)
                 if counters is not None:
                     phase,done,total,files,file_total=counters
+                    if self.activity_counters is None or self.activity_counters[0]!=phase or done<self.activity_counters[1]:
+                        self.activity_started=monotonic()
+                    self.activity_counters=counters
                     self.operation_phase=phase
-                    size=f"{done/1048576:,.1f} MiB"
-                    if total>=0:
-                        size+=f" / {total/1048576:,.1f} MiB"
-                    count=f"{files:,}" if file_total<0 else f"{files:,}/{file_total:,}"
-                    self.activity_text=f" | {size}; {count} "+("objects checked" if phase=="copy-source" else "files read")
                     trace("activity="+phase+f" bytes={done} total_bytes={total} files={files} total_files={file_total}")
                     self.refresh_progress()
 
@@ -596,6 +609,14 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
         def explain_failure(self,default):
             return default+(" "+FAILURES[self.last_failure] if self.last_failure else "")
 
+        def remember_result(self,command,code,result,failure=None):
+            lines=result_lines(command,code,result,failure)
+            self.result_history.insert(0,"\n".join(lines))
+            del self.result_history[16:]
+            self.query_one("#results",Static).update(Text("Operation results (latest first; scroll to review)\n\n"+"\n\n".join(self.result_history)))
+            for line in lines:
+                trace("result="+line)
+
         async def execute_cli(self,args,selection=None):
             self.last_failure=None
             trace("command="+args[0])
@@ -605,6 +626,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             if (code not in {0,3} or result is None) and self.last_failure is None:
                 self.last_failure="unexpected-error"
                 trace("failure="+self.last_failure)
+            self.remember_result(args[0],code,result,self.last_failure)
             return code,result
 
         def update_workflow(self):
@@ -660,6 +682,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             self.operation_name=action
             self.operation_step=""
             self.activity_text=""
+            self.activity_counters=None
+            self.activity_started=None
             self.operation_phase="launch-command"
             trace("operation="+action)
             self.refresh_progress()
@@ -671,6 +695,20 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             if self.busy:
                 return
             action=event.button.id
+            if action in {"inspect","preflight"}:
+                try:
+                    args=[action,"-i",self.path("source")]
+                    if action=="preflight":
+                        args+=["-o",self.path("view" if self.workflow=="quick" else "archive")]
+                        if self.workflow=="archive":
+                            args.append("--archive")
+                except ValueError as error:
+                    self.failure(error)
+                    self.remember_result(action,1,None,self.last_failure)
+                    self.status(str(error))
+                    return
+                self.start_operation(action,args,None)
+                return
             if action=="prepare":
                 if self.workflow!="quick" or self.quick_workspace is not None:
                     return
@@ -678,6 +716,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                     paths=(self.path("source"),self.path("view"))
                 except ValueError as error:
                     self.failure(error)
+                    self.remember_result(action,1,None,self.last_failure)
                     self.status(str(error))
                     return
                 self.start_operation("prepare",None,paths)
@@ -795,6 +834,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                     return
             except ValueError as error:
                 self.failure(error)
+                self.remember_result(action,1,None,self.last_failure)
                 self.status(str(error))
                 return
             self.start_operation(action,args,state,selection)
@@ -818,10 +858,12 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                 await asyncio.to_thread(self.quick_workspace.remove)
             except (OSError, ValueError, RuntimeError) as error:
                 self.failure(error)
+                self.remember_result("cleanup",1,None,self.last_failure)
                 self.status(self.explain_failure("Working copy cleanup refused or failed. Private files may remain at the displayed location."))
                 return False
             self.quick_workspace=None
             self.quick_paths=None
+            self.remember_result("cleanup",0,None)
             return True
 
         async def prepare_quick(self,paths):
@@ -841,7 +883,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             self.operation_step="(step 2/3: build)"
             code,built=await self.execute_cli(["build","-i",str(source),"-o",archive,
                                      "--expect-source-sha256",result["source_sha256"],"--progress",*best])
-            if built is None or code not in {0,3}:
+            if built is None or code not in {0,3} or built.get("status") not in {"valid-complete","valid-incomplete"}:
                 raise ValueError("Working archive build refused; review source, space and best-effort option.")
             self.operation_step="(step 3/3: load chats)"
             code,listed=await self.execute_cli(["list","-i",archive,"--labels",
@@ -859,6 +901,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                         if self.last_failure is None:
                             self.failure(error)
                         if await self.cleanup_quick():
+                            self.remember_result("prepare",3 if self.last_failure=="incomplete" else 1,None,self.last_failure)
                             self.status(self.explain_failure("Prepare refused or failed. No output published."))
                     return
                 if action in {"discard","quit"}:
@@ -871,7 +914,14 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                 if code not in {0,3} or result is None:
                     self.status(self.explain_failure("Operation refused or failed. Exit "+str(code)+"."))
                     return
-                if action=="plan":
+                if result.get("status")=="refused-incomplete":
+                    self.status("Strict build refused incomplete records or media; see Results. No generation published.")
+                    return
+                if action=="inspect":
+                    self.status("Inspection complete; see Results for counts and reasons. No media hashed.")
+                elif action=="preflight":
+                    self.status("Destination preflight passed; no files written.")
+                elif action=="plan":
                     self.plan=(*state,result["source_sha256"],code==3)
                     self.status(f'Plan ready: {result["files"]} files, {result["bytes"]} bytes. '
                                 +("Incomplete interpretation; best effort required." if code==3 else "No writes; review then Build."))
@@ -896,6 +946,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                                 (". Load conversations next." if action=="build" else "."))
             except (OSError,ValueError,KeyError,TypeError,RuntimeError) as error:
                 self.failure(error)
+                self.remember_result(action,1,None,self.last_failure)
                 self.status(self.explain_failure("Operation failed."))
             finally:
                 trace("operation-finished="+action)

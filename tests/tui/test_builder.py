@@ -267,6 +267,23 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"plan")
             self.assertIsNotNone(app.plan)
 
+    async def test_inspection_results_persist_across_preflight(self):
+        fixture(self.source,unknown=True)
+        events=[]
+        app=create_app(trace=events.append)
+        async with app.run_test(size=(100,40)) as pilot:
+            self.set_paths(app)
+            await self.press(app,pilot,"inspect")
+            self.assertIn("unknown-frame",app.result_history[0])
+            self.assertIn("1 incomplete",app.result_history[0])
+            self.assertFalse(self.archive.exists())
+            self.view.mkdir()
+            await self.press(app,pilot,"preflight")
+            self.assertIn("destination-exists",app.result_history[0])
+            self.assertIn("unknown-frame","\n".join(app.result_history))
+            self.assertNotIn("UNKNOWN_CANARY","\n".join(events))
+            self.assertNotIn(str(self.source),"\n".join(events))
+
     async def test_quick_export_selects_and_cleans_working_copy(self):
         fixture(self.source)
         original=(self.source/"main.jsonl").read_bytes()

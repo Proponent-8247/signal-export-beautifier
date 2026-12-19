@@ -46,7 +46,10 @@ def _pointer(root):
 def _check_layout(root):
     names = set(root.root.listdir())
     require({"FORMAT", "LOCK", "generations"} <= names, "invalid archive directory layout")
-    require(_read(root, "FORMAT") == FORMAT_BYTES, "not a private v1 archive root")
+    with root.read_file("FORMAT") as stream:
+        require(stream.read(len(FORMAT_BYTES)+1) == FORMAT_BYTES, "not a private v1 archive root")
+    with root.read_file("LOCK") as stream:
+        require(len(stream.read(2)) == 1, "invalid archive directory layout")
     for name in names - {"FORMAT", "LOCK", "generations", "CURRENT"}:
         require(name.startswith("pending-") and HEX32.fullmatch(name[8:]), "unexpected archive-root entry")
     with root.subdirectory("generations"):
@@ -55,6 +58,8 @@ def _check_layout(root):
 
 def preflight_archive_destination(source, destination):
     """Read-only preflight; actual creation and publication repeat checks."""
+    require(source.entry_type("metadata.json")=="file" and source.entry_type("main.jsonl")=="file",
+            "required source streams missing")
     preflight_destination(source,destination)
     with SecureRoot(destination.parent) as parent:
         _check_destination_parent(parent)
@@ -63,7 +68,11 @@ def preflight_archive_destination(source, destination):
                 _check_destination_parent(root.root)
                 if root.root.listdir():
                     _check_layout(root)
-                    _pointer(root)
+                    pointer=_pointer(root)
+                    if pointer is not None:
+                        with root.subdirectory("generations") as generations, generations.subdirectory(pointer["generation"]) as current:
+                            require(set(current.root.listdir())=={"manifest.json","canonical.jsonl","media.jsonl","objects"},
+                                    "invalid archive directory layout")
         except FileNotFoundError:
             # Missing leaf is permitted, but not a missing entry in an existing archive.
             if destination.name.casefold() in {name.casefold() for name in parent.listdir()}:

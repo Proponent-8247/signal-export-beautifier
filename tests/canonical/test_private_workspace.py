@@ -63,14 +63,24 @@ class PrivateWorkspaceTests(unittest.TestCase):
                 self.assertEqual(directory.path.stat().st_mode & 0o777, 0o700)
                 self.assertEqual((directory.path / "record").stat().st_mode & 0o777, 0o600)
 
-    def test_existing_unprotected_directory_rejected(self):
-        path = self.base / "unprotected"
+    def test_existing_ordinary_directory_and_file_permissions_unchanged(self):
+        path=self.base/"ordinary"
         path.mkdir(mode=0o755)
-        if os.name != "nt":
+        record=path/"record"
+        record.write_bytes(b"existing synthetic bytes")
+        if os.name!="nt":
             path.chmod(0o755)
-        with self.assertRaises(OSError):
-            with PrivateDirectory.open(path):
-                self.fail("unprotected directory accepted")
+            record.chmod(0o644)
+            before=(path.stat().st_mode,record.stat().st_mode)
+        else:
+            before=subprocess.check_output(["icacls",str(path)])
+        with PrivateDirectory.open(path) as directory:
+            with directory.read_file("record") as stream:
+                self.assertEqual(stream.read(),b"existing synthetic bytes")
+        if os.name!="nt":
+            self.assertEqual((path.stat().st_mode,record.stat().st_mode),before)
+        else:
+            self.assertEqual(subprocess.check_output(["icacls",str(path)]),before)
 
     def test_atomic_pointer_and_no_overwrite(self):
         with SecureRoot(self.base) as parent, PrivateDirectory.create(parent, "private") as directory:

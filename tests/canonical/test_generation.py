@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from unittest.mock import patch
 from hashlib import sha256
 import json
+import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -59,6 +61,41 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(len(list(objects.iterdir())), 3)
         self.assertEqual(sha256((objects / digest).read_bytes()).hexdigest(), digest)
         self.assertEqual(verify_current(self.destination, expected_sha256="0"*64).status, "invalid")
+
+    def test_empty_existing_archive_accepts_ordinary_permissions(self):
+        fixture(self.source)
+        self.destination.mkdir(mode=0o755)
+        if os.name!="nt":
+            self.destination.chmod(0o755)
+            before=self.destination.stat().st_mode
+        else:
+            before=subprocess.check_output(["icacls",str(self.destination)])
+        _,result=build_archive(self.source,self.destination)
+        self.assertEqual(result.status,"valid-complete")
+        self.assertEqual(verify_current(self.destination).status,"valid-complete")
+        after=self.destination.stat().st_mode if os.name!="nt" else subprocess.check_output(["icacls",str(self.destination)])
+        self.assertEqual(before,after)
+
+    def test_bad_archive_layout_refused_before_hashing(self):
+        fixture(self.source)
+        self.destination.mkdir()
+        unrelated=self.destination/"unrelated"
+        unrelated.write_bytes(b"keep")
+        with patch("signal_export_beautifier.generation.snapshot",side_effect=AssertionError("must not hash")):
+            with self.assertRaises((OSError,ValueError)):
+                build_archive(self.source,self.destination)
+        self.assertEqual(unrelated.read_bytes(),b"keep")
+
+    def test_build_has_single_final_full_reconciliation(self):
+        fixture(self.source)
+        phases=[]
+        from signal_export_beautifier.generation import verify_snapshot
+        with patch("signal_export_beautifier.generation.verify_snapshot",wraps=verify_snapshot) as check:
+            _,result=build_archive(self.source,self.destination,fault=phases.append)
+        self.assertEqual(result.status,"valid-complete")
+        self.assertEqual(check.call_count,1)
+        self.assertLess(phases.index("candidate-verified"),phases.index("source-reconciled"))
+        self.assertLess(phases.index("source-reconciled"),phases.index("pointer-staged"))
 
     def test_strict_refusal_and_explicit_best_effort(self):
         fixture(self.source, missing=True, unknown=True)

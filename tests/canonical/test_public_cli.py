@@ -44,9 +44,32 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.call("recover","-i",self.archive)[0],0)
         self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--all-chats","--original-source",self.source)[0],1)
 
+    def test_preflight_and_plan_refuse_invalid_layout_before_snapshot(self):
+        fixture(self.source)
+        self.archive.mkdir()
+        with patch("signal_export_beautifier.cli.snapshot",side_effect=AssertionError("must not hash")):
+            self.assertEqual(self.call("preflight","-i",self.source,"-o",self.archive,"--archive")[0],0)
+            (self.archive/"unrelated").write_bytes(b"keep")
+            code,_,stderr=self.call("plan","-i",self.source,"-o",self.archive,"--troubleshoot")
+            self.assertEqual(code,1)
+            self.assertIn("Diagnostic: archive-layout",stderr)
+            self.view.mkdir()
+            code,_,stderr=self.call("preflight","-i",self.source,"-o",self.view,"--troubleshoot")
+            self.assertEqual(code,1)
+            self.assertIn("Diagnostic: destination-exists",stderr)
+        self.assertEqual((self.archive/"unrelated").read_bytes(),b"keep")
+
     def test_incomplete_exit_and_no_legacy_overwrite(self):
         fixture(self.source,unknown=True)
-        self.assertEqual(self.call("build","-i",self.source,"-o",self.archive)[0],3)
+        code,inspection,_=self.call("inspect","-i",self.source)
+        self.assertEqual(code,3)
+        self.assertEqual(inspection["incomplete_records"],1)
+        self.assertEqual(inspection["dispositions"]["retained-unknown"],1)
+        self.assertEqual(inspection["incomplete_reasons"]["unknown-frame"],1)
+        code,refused,_=self.call("build","-i",self.source,"-o",self.archive)
+        self.assertEqual(code,3)
+        self.assertEqual(refused["status"],"refused-incomplete")
+        self.assertEqual(refused["incomplete_reasons"]["unknown-frame"],1)
         self.assertFalse((self.archive/"CURRENT").exists())
         self.assertEqual(self.call("build","-i",self.source,"-o",self.archive,"--best-effort")[0],3)
         self.assertEqual(self.call("verify","-i",self.archive)[0],3)

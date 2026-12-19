@@ -156,3 +156,72 @@ def parse_activity(line):
     if done<0 or files<0 or (total!=-1 and done>total) or (file_total!=-1 and files>file_total):
         return None
     return parts[1],done,total,files,file_total
+
+def activity_description(counters, elapsed):
+    """Phase-local measured rate and estimated byte work, never overall ETA."""
+    phase,done,total,files,file_total=counters
+    size=f"{done/1048576:,.1f} MiB"
+    if total>=0:
+        size+=f" / {total/1048576:,.1f} MiB"
+    count=f"{files:,}" if file_total<0 else f"{files:,}/{file_total:,}"
+    text=f"{size}; {count} "+("objects checked" if phase=="copy-source" else "files read")
+    if elapsed>=0.25 and done>0:
+        rate=done/elapsed
+        text+=f" | {rate/1048576:,.1f} MiB/s avg"
+        if total>=0:
+            remaining=int(max(0,total-done)/rate)
+            text+=f" | phase byte ETA ~{remaining//60}:{remaining%60:02d}"
+    return text
+
+
+_REASON_HELP={
+    "unknown-frame":"Record type not recognized by this adapter",
+    "uninterpreted-frame":"Recognized record type not yet interpreted",
+    "uninterpreted-fields":"Record contains unsupported fields",
+    "unsupported-enum-value":"Record uses a value not supported by the adapter",
+    "unsupported-source-profile":"Metadata or backup header format unsupported",
+    "unsupported-header-or-metadata-fields":"Metadata/header contains unsupported fields",
+    "duplicate-native-id":"Duplicate source record identity",
+    "unclassified-incomplete":"Incomplete record has no specific diagnostic",
+}
+
+
+def result_lines(command,code,result,failure=None):
+    """Allowlisted result fields: never include source values, names, IDs or paths."""
+    lines=[f"{command}: exit {code}"]
+    if failure in FAILURES:
+        lines.append(f"{failure}: {FAILURES[failure]}")
+    if not isinstance(result,dict):
+        return lines
+    status=result.get("status")
+    if status in {"planned","inspected","preflight-passed","valid-complete","valid-incomplete","refused-incomplete","invalid","unsupported"}:
+        lines[0]+=f" | {status}"
+    if type(result.get("files")) is int and type(result.get("bytes")) is int:
+        lines.append(f"Inventory: {result['files']:,} files; {result['bytes']/1048576:,.1f} MiB")
+    def counts(key):
+        value=result.get(key,{})
+        if not isinstance(value,dict):
+            return {}
+        return {k:v for k,v in value.items() if isinstance(k,str) and 0<len(k)<=96 and
+                k.isascii() and all(ch.islower() or ch.isdigit() or ch=="-" for ch in k) and
+                type(v) is int and v>=0}
+    dispositions=counts("dispositions")
+    if dispositions:
+        incomplete=sum(v for k,v in dispositions.items() if k not in {"interpreted","blank"})
+        lines.append(f"Records: {sum(dispositions.values()):,} total; {incomplete:,} incomplete")
+        lines.append("Dispositions: "+", ".join(f"{k}={v:,}" for k,v in sorted(dispositions.items())))
+    reasons=counts("incomplete_reasons")
+    if reasons:
+        lines.append("Reasons (a record may have multiple):")
+        for key,count in sorted(reasons.items(),key=lambda item:(-item[1],item[0])):
+            lines.append(f"  {count:,} {key}: "+_REASON_HELP.get(key,key.replace("-"," ")))
+    media=counts("media_statuses")
+    if media:
+        lines.append("Media: "+", ".join(f"{k}={v:,}" for k,v in sorted(media.items())))
+    elif command in {"inspect","plan"}:
+        lines.append("Media attachment resolution is checked during build, not inspection.")
+    if isinstance(result.get("conversations"),list):
+        lines.append(f"Conversations: {len(result['conversations']):,}")
+    if isinstance(result.get("candidates"),list):
+        lines.append(f"Recovery candidates: {len(result['candidates']):,}")
+    return lines
