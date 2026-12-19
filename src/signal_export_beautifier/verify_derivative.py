@@ -8,7 +8,7 @@ from itertools import zip_longest
 from pathlib import Path
 import re
 
-from .acquisition import stream_digest
+from .acquisition import stream_digest, map_files, FileActivity
 from .canonical import decode_json
 from .derivative_format import (ASSETS, CHUNK_SIZE, DERIVATIVE_FORMAT, EXPORTERS,
                          asset_bytes, assignment, js_value, search_entry)
@@ -304,7 +304,7 @@ def _search_rows(stream):
     raise ValueError("unterminated search index")
 
 
-def verify_derivative(path: Path, *, expected_sha256=None) -> Verification:
+def verify_derivative(path: Path, *, expected_sha256=None,multithreading=True,activity=None) -> Verification:
     try:
         with PrivateDirectory.open(path) as root:
             raw=_read(root,"manifest.json"); digest=sha256(raw).hexdigest()
@@ -340,14 +340,21 @@ def verify_derivative(path: Path, *, expected_sha256=None) -> Verification:
                 if media:
                     require(set(media.root.listdir())=={n.split("/")[1] for n in inventory if n.startswith("media/")},
                             "unexpected derivative media")
-                signatures={}
-                for name,entry in inventory.items():
+                counter=FileActivity(activity,"verify-derivative-files",sum(entry["length"] for entry in inventory.values()),len(inventory))
+                def verify_file(item):
+                    name,entry=item
                     directory,leaf=(media,name.split("/")[1]) if name.startswith("media/") else (root,name)
+                    signature=None
                     with directory.read_file(leaf) as stream:
                         if name.startswith("media/"):
-                            signatures[name]=identify_signature(stream.read(512))
+                            signature=identify_signature(stream.read(512))
                             stream.seek(0)
-                        require(stream_digest(stream)==(entry["length"],entry["sha256"]),"derivative payload hash mismatch")
+                        require(stream_digest(stream,advance=counter.callback)==(entry["length"],entry["sha256"]),"derivative payload hash mismatch")
+                    counter.finished()
+                    return name,signature
+                signatures={name:signature for name,signature in map_files(verify_file,inventory.items(),multithreading=multithreading)
+                            if signature is not None}
+                counter.report(force=True)
                 expected=set()
                 meta=parse_wire(_read(root,"view.json")) if jsonl else None
                 if jsonl:expected.update(("view.json","messages.jsonl"))

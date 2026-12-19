@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Iterable, Iterator
 
+from .acquisition import map_files, FileActivity
 from .canonical import CanonicalRecord, InventoryEntry
 from .verified_media import identify_signature, plaintext_digest
 
@@ -66,10 +67,15 @@ class InventoryMedia:
         return result
 
 
-def object_signatures(directory, entries: Iterable[InventoryEntry]) -> dict[str, str]:
-    result = {}
-    for entry in entries:
-        if entry.sha256 not in result:
-            with directory.read_file(entry.sha256) as stream:
-                result[entry.sha256] = identify_signature(stream.read(512))
+def object_signatures(directory, entries: Iterable[InventoryEntry], *, multithreading=True,activity=None) -> dict[str, str]:
+    unique={entry.sha256 for entry in entries}
+    counter=FileActivity(activity,"signature-objects",file_total=len(unique))
+    def signature(digest):
+        with directory.read_file(digest) as stream:
+            prefix=stream.read(512)
+        counter.advance(len(prefix))
+        counter.finished()
+        return digest,identify_signature(prefix)
+    result=dict(map_files(signature,sorted(unique),multithreading=multithreading))
+    counter.report(force=True)
     return result

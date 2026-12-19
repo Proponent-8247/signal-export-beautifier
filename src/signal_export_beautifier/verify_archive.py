@@ -8,7 +8,7 @@ from itertools import chain, zip_longest
 from pathlib import Path
 from typing import Any
 
-from .acquisition import stream_digest
+from .acquisition import stream_digest, map_files, FileActivity
 from .canonical import CanonicalReader, InventoryEntry, InvalidRecord, RawRecordRef
 from .inventory_media import InventoryMedia, attachments
 from .manifest import (InvalidArchive, UnsupportedArchive, parse_manifest,
@@ -31,25 +31,33 @@ class Verification:
         return self.status in {"valid-complete", "valid-incomplete"}
 
 
-def _verify_files(generation, manifest, objects, *, raw_streams=None):
+def _verify_files(generation, manifest, objects, *, raw_streams=None,multithreading=True,activity=None):
     require(set(generation.root.listdir()) == {"manifest.json", "canonical.jsonl",
                                                 "media.jsonl", "objects"}, "unexpected generation files")
     expected = {e["path"]: e for e in manifest["files"]}
     require(set(objects.root.listdir()) ==
             {name.removeprefix("objects/") for name in expected if name.startswith("objects/")},
             "unexpected object files")
-    signatures = {}
-    for path, entry in expected.items():
-        directory, name = (objects, path.split("/")[1]) if path.startswith("objects/") else (generation, path)
-        if directory is objects and raw_streams is not None and name not in raw_streams:
-            # The exact object-name inventory is checked above. Do not open
-            # unrequested media or other raw objects for a scoped projection.
-            continue
+    selected=[(path,entry) for path,entry in expected.items()
+              if not path.startswith("objects/") or raw_streams is None or path.split("/")[1] in raw_streams]
+    counter=FileActivity(activity,"verify-archive-files",sum(entry["length"] for _,entry in selected),len(selected))
+
+    def verify(item):
+        path,entry=item
+        directory,name=(objects,path.split("/")[1]) if path.startswith("objects/") else (generation,path)
+        signature=None
         with directory.read_file(name) as stream:
             if directory is objects:
-                signatures[name] = identify_signature(stream.read(512))
+                signature=identify_signature(stream.read(512))
                 stream.seek(0)
-            require(stream_digest(stream) == (entry["length"], entry["sha256"]), "payload digest mismatch")
+            require(stream_digest(stream,advance=counter.callback)==(entry["length"],entry["sha256"]),
+                    "payload digest mismatch")
+        counter.finished()
+        return name,signature
+
+    signatures={name:signature for name,signature in map_files(verify,selected,multithreading=multithreading)
+                if signature is not None}
+    counter.report(force=True)
     return signatures
 
 
@@ -111,7 +119,7 @@ def _verify_records(generation, objects, manifest, streams, source, signatures, 
             dict(media_counts) == manifest["media_statuses"], "manifest totals mismatch")
 
 
-def _verify(directory: Path, *, expected_sha256: str | None, full: bool) -> Verification:
+def _verify(directory: Path, *, expected_sha256: str | None, full: bool,multithreading=True,activity=None) -> Verification:
     coverage = "full" if full else "records-and-ledger"
     try:
         with PrivateDirectory.open(directory) as generation:
@@ -125,7 +133,8 @@ def _verify(directory: Path, *, expected_sha256: str | None, full: bool) -> Veri
             streams = [by_name[name] for name in ("metadata.json", "main.jsonl")]
             with generation.subdirectory("objects") as objects:
                 signatures = _verify_files(generation, manifest, objects,
-                                           raw_streams=None if full else {e.sha256 for e in streams})
+                                           raw_streams=None if full else {e.sha256 for e in streams},
+                                           multithreading=multithreading,activity=activity)
                 _verify_records(generation, objects, manifest, streams, source, signatures, full=full)
             with generation.read_file("manifest.json") as stream:
                 require(stream.read() == raw, "manifest changed during verification")
@@ -138,12 +147,12 @@ def _verify(directory: Path, *, expected_sha256: str | None, full: bool) -> Veri
         return Verification("invalid", "integrity-or-access-check-failed", coverage=coverage)
 
 
-def verify_generation(directory: Path, *, expected_sha256: str | None = None) -> Verification:
+def verify_generation(directory: Path, *, expected_sha256: str | None = None,multithreading=True,activity=None) -> Verification:
     """Full raw/object/semantic verification. Does not establish authorship."""
-    return _verify(directory, expected_sha256=expected_sha256, full=True)
+    return _verify(directory, expected_sha256=expected_sha256, full=True,multithreading=multithreading,activity=activity)
 
 
-def verify_projection_input(directory: Path, *, expected_sha256: str) -> Verification:
+def verify_projection_input(directory: Path, *, expected_sha256: str,multithreading=True,activity=None) -> Verification:
     """Verify canonical records, raw record streams and the resolution ledger.
 
     This is not whole-archive verification. Unrequested object contents are
@@ -151,4 +160,4 @@ def verify_projection_input(directory: Path, *, expected_sha256: str) -> Verific
     """
     require(isinstance(expected_sha256, str) and len(expected_sha256) == 64,
             "pinned manifest digest required for projection")
-    return _verify(directory, expected_sha256=expected_sha256, full=False)
+    return _verify(directory, expected_sha256=expected_sha256, full=False,multithreading=multithreading,activity=activity)

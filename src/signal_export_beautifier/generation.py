@@ -7,7 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from .acquisition import copy_inventory_file, snapshot, stream_digest, verify_snapshot
+from .acquisition import copy_inventory_file, snapshot, stream_digest, verify_snapshot, map_files, FileActivity
 from .canonical import CanonicalReader, InventoryEntry
 from .inventory_media import InventoryMedia, attachments, object_signatures
 from .manifest import (FORMAT_BYTES, HEX32, InvalidArchive, digest_string, make_manifest,
@@ -105,12 +105,12 @@ def open_archive(destination: Path, *, create=False, parent: SecureRoot | None =
         yield root
 
 
-def _verified_pointer(root):
+def _verified_pointer(root, *, multithreading=True, activity=None):
     pointer = _pointer(root)
     if pointer is None:
         return None
     result = verify_generation(root.path / "generations" / pointer["generation"],
-                               expected_sha256=pointer["manifest_sha256"])
+                               expected_sha256=pointer["manifest_sha256"],multithreading=multithreading,activity=activity)
     require(result.valid, "current generation is invalid")
     return pointer
 
@@ -126,34 +126,24 @@ def _publish(root, generation, digest, fault):
     return pointer
 
 
-def _emit_generation(source, inventory, generation, fault, activity=None, summary=None):
+def _emit_generation(source, inventory, generation, fault, activity=None, summary=None, *, multithreading=True):
     by_name = {e.name: e for e in inventory.files}
     unique = {}
     for entry in inventory.files:
         require(unique.setdefault(entry.sha256, entry).length == entry.length,
                 "conflicting raw object sizes")
-    files = []
-    bytes_copied = 0
-    total_bytes = sum(entry.length for entry in unique.values())
-
-    def advance(count):
-        nonlocal bytes_copied
-        bytes_copied += count
-        activity("copy-source", bytes_copied, total_bytes, len(files), len(unique))
-
-    if activity is not None:
-        activity("copy-source", 0, total_bytes, 0, len(unique), force=True)
+    counter=FileActivity(activity,"copy-source",sum(entry.length for entry in unique.values()),len(unique))
     with generation.subdirectory("objects", create=True) as objects:
-        for digest, entry in sorted(unique.items()):
+        def copy(item):
+            digest,entry=item
             with objects.create_file(digest) as sink:
-                copy_inventory_file(source, entry, sink, advance=advance if activity is not None else None)
-            files.append(InventoryEntry("objects/" + digest, entry.length, digest))
-            if activity is not None:
-                activity("copy-source", bytes_copied, total_bytes, len(files), len(unique))
-        if activity is not None:
-            activity("copy-source", bytes_copied, total_bytes, len(files), len(unique), force=True)
+                copy_inventory_file(source,entry,sink,advance=counter.callback)
+            counter.finished()
+            return InventoryEntry("objects/"+digest,entry.length,digest)
+        files=map_files(copy,sorted(unique.items()),multithreading=multithreading)
+        counter.report(force=True)
         fault("objects-copied")
-        signatures = object_signatures(objects, unique.values())
+        signatures=object_signatures(objects,unique.values(),multithreading=multithreading,activity=activity)
         media_index = InventoryMedia(inventory.files, signatures)
         metadata = by_name["metadata.json"].sha256
         main = by_name["main.jsonl"].sha256
@@ -192,7 +182,7 @@ def _emit_generation(source, inventory, generation, fault, activity=None, summar
 
 
 def build_archive(source_path: Path, destination: Path, *, best_effort=False, fault=None,
-                  expected_source_sha256=None, reuse_verified=False, activity=None, summary=None):
+                  expected_source_sha256=None, reuse_verified=False, activity=None, summary=None, multithreading=True):
     """Build and verify a new generation; never modify previous generations.
 
     The fault hook is an internal test seam. Any prepublication exception
@@ -203,7 +193,7 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
     with SecureRoot(source_path) as source:
         fault("preflight-destination")
         preflight_archive_destination(source, destination)
-        inventory = snapshot(source, activity=activity)
+        inventory = snapshot(source, activity=activity,multithreading=multithreading)
         require(expected_source_sha256 is None or expected_source_sha256 == inventory.sha256,
                 "planned source inventory changed")
         fault("inventory-frozen")
@@ -216,7 +206,7 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                     previous = _pointer(root)
                     if previous is not None:
                         current = verify_generation(root.path / "generations" / previous["generation"],
-                                                    expected_sha256=previous["manifest_sha256"])
+                                                    expected_sha256=previous["manifest_sha256"],multithreading=multithreading,activity=activity)
                         require(current.valid, "current generation is invalid")
                     fault("previous-verified")
                     if reuse_verified and previous is not None and current.manifest["cache_key"] == preservation_cache_key(inventory.sha256):
@@ -224,7 +214,7 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                             summary.update(dispositions=current.manifest["dispositions"],media_statuses=current.manifest["media_statuses"])
                         if current.status != "valid-complete" and not best_effort:
                             raise IncompleteArchive("strict reuse refused incomplete interpretation")
-                        verify_snapshot(source, inventory, activity=activity)
+                        verify_snapshot(source, inventory, activity=activity,multithreading=multithreading)
                         preflight_destination(source, destination)
                         root.verify()
                         require(_pointer(root) == previous, "current pointer changed during reuse")
@@ -233,14 +223,14 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                     with root.subdirectory("generations") as generations, \
                             generations.subdirectory(generation_id, create=True) as generation:
                         fault("candidate-created")
-                        digest = _emit_generation(source, inventory, generation, fault, activity, summary)
+                        digest = _emit_generation(source, inventory, generation, fault, activity, summary,multithreading=multithreading)
                         path = generation.path
-                    result = verify_generation(path, expected_sha256=digest)
+                    result = verify_generation(path, expected_sha256=digest,multithreading=multithreading,activity=activity)
                     require(result.valid, "candidate failed integrity verification")
                     fault("candidate-verified")
                     # Keep the historical fault seam before the final source check.
                     fault("source-reconciled")
-                    verify_snapshot(source, inventory, activity=activity)
+                    verify_snapshot(source, inventory, activity=activity,multithreading=multithreading)
                     if result.status != "valid-complete" and not best_effort:
                         raise IncompleteArchive("strict publication refused incomplete interpretation")
                     preflight_destination(source, destination)
@@ -249,7 +239,7 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                     return generation_id, result
 
 
-def verify_current(destination: Path, *, expected_sha256=None) -> Verification:
+def verify_current(destination: Path, *, expected_sha256=None,multithreading=True,activity=None) -> Verification:
     try:
         with open_archive(destination) as root:
             pointer = _pointer(root)
@@ -257,14 +247,14 @@ def verify_current(destination: Path, *, expected_sha256=None) -> Verification:
             require(expected_sha256 is None or expected_sha256 == pointer["manifest_sha256"],
                     "trusted manifest digest mismatch")
             result = verify_generation(root.path / "generations" / pointer["generation"],
-                                       expected_sha256=pointer["manifest_sha256"])
+                                       expected_sha256=pointer["manifest_sha256"],multithreading=multithreading,activity=activity)
             require(_pointer(root) == pointer, "current pointer changed during verification")
             return result
     except (OSError, ValueError, RuntimeError):
         return Verification("invalid", "current-generation-check-failed")
 
 
-def inspect_recovery(destination: Path):
+def inspect_recovery(destination: Path, *, multithreading=True,activity=None):
     """Classify candidates; never auto-promote or remove them."""
     with open_archive(destination) as root, root.lock_file("LOCK"):
         try:
@@ -281,7 +271,7 @@ def inspect_recovery(destination: Path):
                                     "manifest_sha256":None,"current":False})
                     continue
                 require(HEX32.fullmatch(name), "unexpected generation name")
-                result = verify_generation(generations.path / name)
+                result = verify_generation(generations.path / name,multithreading=multithreading,activity=activity)
                 results.append({"generation": name, "status": result.status,
                                 "manifest_sha256": result.manifest_sha256,
                                 "current": current is not None and current["generation"] == name and
@@ -290,13 +280,13 @@ def inspect_recovery(destination: Path):
 
 
 def promote_generation(destination: Path, generation: str, expected_sha256: str, *,
-                       best_effort=False):
+                       best_effort=False,multithreading=True,activity=None):
     """Explicit recovery, with a caller-pinned candidate digest."""
     require(isinstance(generation, str) and HEX32.fullmatch(generation) and
             digest_string(expected_sha256), "valid generation and digest required")
     with open_archive(destination) as root, root.lock_file("LOCK"):
         result = verify_generation(root.path / "generations" / generation,
-                                   expected_sha256=expected_sha256)
+                                   expected_sha256=expected_sha256,multithreading=multithreading,activity=activity)
         require(result.valid, "recovery candidate is invalid")
         if result.status != "valid-complete" and not best_effort:
             raise IncompleteArchive("incomplete recovery candidate requires explicit best effort")
@@ -305,7 +295,7 @@ def promote_generation(destination: Path, generation: str, expected_sha256: str,
 
 
 
-def quarantine_generation(destination: Path, generation: str, expected_current_sha256: str):
+def quarantine_generation(destination: Path, generation: str, expected_current_sha256: str, *, multithreading=True,activity=None):
     """Explicitly isolate an invalid, non-current staging generation.
 
     Does not recursively delete anything, reclaim space, or adopt unknown
@@ -314,14 +304,14 @@ def quarantine_generation(destination: Path, generation: str, expected_current_s
     require(isinstance(generation,str) and HEX32.fullmatch(generation)
             and digest_string(expected_current_sha256), "valid pinned recovery selection required")
     with open_archive(destination) as root, root.lock_file("LOCK"):
-        pointer = _verified_pointer(root)
+        pointer = _verified_pointer(root,multithreading=multithreading,activity=activity)
         require(pointer is not None and pointer["manifest_sha256"]==expected_current_sha256,
                 "verified current generation changed")
         require(pointer["generation"]!=generation, "cannot quarantine current generation")
         with root.subdirectory("generations") as generations:
             with generations.subdirectory(generation) as candidate:
                 identity = candidate.root.identity
-                result = verify_generation(candidate.path)
+                result = verify_generation(candidate.path,multithreading=multithreading,activity=activity)
                 require(result.status=="invalid", "only invalid candidates may be quarantined")
             require(_pointer(root)==pointer, "current pointer changed")
             name = "quarantine-"+generation

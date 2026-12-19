@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from .acquisition import stream_digest
+from .acquisition import stream_digest, map_files, FileActivity
 from .canonical import ADAPTER_ID, SCHEMA_VERSION
 from .generation import open_archive, _pointer
 from .manifest import (InvalidArchive, digest_string, read_canonical, read_rows, require, wire)
@@ -59,24 +59,28 @@ def _entry(directory, name, prefix=""):
     return {"path": prefix + name, "length": size, "sha256": digest}
 
 
-def _copy_media(objects, stage, blobs):
-    result = []
+def _copy_media(objects,stage,blobs,*,multithreading=True,activity=None):
     if not blobs:
-        return result
-    with stage.subdirectory("media", create=True) as media:
-        for digest, (size, signature) in sorted(blobs.items()):
-            name = digest + ".bin"
+        return []
+    counter=FileActivity(activity,"copy-media",sum(size for size,_ in blobs.values()),len(blobs))
+    with stage.subdirectory("media",create=True) as media:
+        def copy(item):
+            digest,(size,signature)=item
+            name=digest+".bin"
             with objects.read_file(digest) as source, media.create_file(name) as sink:
-                require(identify_signature(source.read(512)) == signature, "verified blob signature changed")
+                require(identify_signature(source.read(512))==signature,"verified blob signature changed")
                 source.seek(0)
-                require(stream_digest(source, sink=sink) == (size, digest), "verified blob changed")
-            entry = _entry(media, name, "media/")
-            require((entry["length"], entry["sha256"]) == (size, digest), "copied blob changed")
-            result.append(entry)
+                require(stream_digest(source,sink=sink,advance=counter.callback)==(size,digest),"verified blob changed")
+            entry=_entry(media,name,"media/")
+            require((entry["length"],entry["sha256"])==(size,digest),"copied blob changed")
+            counter.finished()
+            return entry
+        result=map_files(copy,sorted(blobs.items()),multithreading=multithreading)
+    counter.report(force=True)
     return result
 
 
-def _emit(stage, objects, projection, formats):
+def _emit(stage, objects, projection, formats,*,multithreading=True,activity=None):
     meta = {"header": projection.header, "conversations": projection.conversations,
             "recipients": projection.recipients}
     labels = {r["id"]: r["label"] for r in meta["recipients"]}
@@ -119,8 +123,8 @@ def _emit(stage, objects, projection, formats):
         for name in ASSETS:
             stage.write_bytes(name, asset_bytes(name))
             output.append(name)
-    entries = [_entry(stage, name) for name in output]
-    entries.extend(_copy_media(objects, stage, projection.blobs))
+    entries=map_files(lambda name:_entry(stage,name),output,multithreading=multithreading)
+    entries.extend(_copy_media(objects,stage,projection.blobs,multithreading=multithreading,activity=activity))
     manifest = {"format": DERIVATIVE_FORMAT, "application": APP_VERSION, "exporters": [EXPORTERS[f] for f in formats],
                 "complete": projection.complete, "summary": projection.header,
                 "files": sorted(entries, key=lambda e: e["path"])}
@@ -154,7 +158,7 @@ def preflight_new_destination(source, destination):
 
 def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                   formats=("html", "jsonl"), fault=None, expected_manifest_sha256=None,
-                  original_source=None, detached_source=False):
+                  original_source=None, detached_source=False,multithreading=True,activity=None):
     """Stage and verify a new scoped directory. Existing targets are refused."""
     require(type(detached_source) is bool and (original_source is not None) != detached_source,
             "supply original source or explicitly acknowledge detached source")
@@ -176,7 +180,7 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
         require(expected_manifest_sha256 is None or pointer["manifest_sha256"] == expected_manifest_sha256,
                 "selected archive generation changed")
         generation_path = root.path / "generations" / pointer["generation"]
-        result = verify_projection_input(generation_path, expected_sha256=pointer["manifest_sha256"])
+        result = verify_projection_input(generation_path, expected_sha256=pointer["manifest_sha256"],multithreading=multithreading,activity=activity)
         require(result.valid, "source archive failed verification")
         private_key = projection_cache_key(pointer["manifest_sha256"], result.manifest["source_sha256"], policy, formats)
         fault("source-verified")
@@ -219,15 +223,15 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                     raise FileExistsError("derivative destination exists")
                 name = "pending-export-" + uuid4().hex
                 with PrivateDirectory.create(parent, name) as stage:
-                    digest = _emit(stage, objects, projection, formats)
+                    digest = _emit(stage, objects, projection, formats,multithreading=multithreading,activity=activity)
                     identity = stage.root.identity
                     stage_path = stage.path
                 fault("derivative-staged")
-                checked = verify_derivative(stage_path, expected_sha256=digest)
+                checked = verify_derivative(stage_path, expected_sha256=digest,multithreading=multithreading,activity=activity)
                 require(checked.valid, "derivative failed verification: "+checked.reason)
                 require(_pointer(root) == pointer, "source generation changed")
                 # Reverify the pinned private artifact after projection and copies.
-                rechecked = verify_projection_input(generation_path, expected_sha256=pointer["manifest_sha256"])
+                rechecked = verify_projection_input(generation_path, expected_sha256=pointer["manifest_sha256"],multithreading=multithreading,activity=activity)
                 require(rechecked.valid, "source generation changed during export")
                 require(projection_cache_key(pointer["manifest_sha256"], rechecked.manifest["source_sha256"], policy, formats)
                         == private_key, "projection identity changed during export")

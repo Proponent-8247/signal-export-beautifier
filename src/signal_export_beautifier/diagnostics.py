@@ -11,6 +11,10 @@ PHASES = {
     "preflight-destination": "Checking destination access and layout before hashing",
     "scan-source": "Reading and hashing source files",
     "copy-source": "Copying and checking unique source objects",
+    "signature-objects": "Reading verified object signatures",
+    "verify-archive-files": "Hashing and checking archive files",
+    "copy-media": "Copying and checking selected media",
+    "verify-derivative-files": "Hashing and checking derivative files",
     "index-source": "Reading records and resolving conversations",
     "recheck-source": "Rechecking the original inventory",
     "inventory-frozen": "Source inventory verified",
@@ -49,7 +53,7 @@ FAILURES = {
     "destination-parent-permissions": "Destination permits unsafe modification by other accounts. Choose a directory you control.",
     "archive-layout": "Choose an empty folder, a new folder name, or a valid initialized archive; unrelated contents are not adopted.",
     "unsupported-format": "Unsupported archive or application version. Rebuild with the original export.",
-    "incomplete": "Strict interpretation refused incomplete data. Review the source before enabling best effort.",
+    "incomplete": "Some records or media are incomplete. Strict publication requires complete interpretation.",
     "verification-failed": "Integrity or scope verification failed. Check the original and rebuild if needed.",
     "no-generation": "No verified archive generation is published. Build an archive first.",
     "invalid-input": "Input or selection was rejected. Check the entered values and selected conversations.",
@@ -147,7 +151,7 @@ def failure_code(error):
 def parse_activity(line):
     """Accept only the fixed phase and bounded decimal counters, not arbitrary stderr."""
     parts=line.split()
-    if len(parts)!=6 or parts[0]!="Activity:" or parts[1] not in {"scan-source","recheck-source","copy-source"}:
+    if len(parts)!=6 or parts[0]!="Activity:" or parts[1] not in {"scan-source","recheck-source","copy-source","signature-objects","verify-archive-files","copy-media","verify-derivative-files"}:
         return None
     if any(len(value)>20 or (value!="-1" and (not value.isascii() or not value.isdecimal()))
            for value in parts[2:]):
@@ -164,7 +168,7 @@ def activity_description(counters, elapsed):
     if total>=0:
         size+=f" / {total/1048576:,.1f} MiB"
     count=f"{files:,}" if file_total<0 else f"{files:,}/{file_total:,}"
-    text=f"{size}; {count} "+("objects checked" if phase=="copy-source" else "files read")
+    text=f"{size}; {count} "+("objects checked" if phase in {"copy-source","signature-objects"} else "files read")
     if elapsed>=0.25 and done>0:
         rate=done/elapsed
         text+=f" | {rate/1048576:,.1f} MiB/s avg"
