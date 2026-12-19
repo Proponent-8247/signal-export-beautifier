@@ -68,7 +68,7 @@ def main(path):
         assert (objects/sha256(raw).hexdigest()).read_bytes()==raw
         chat=result.manifest["namespace"]+":conversation:1"
         view=root/"view"
-        output=export_bundle(archive,view,ProjectionPolicy((chat,),best_effort=True))
+        output=export_bundle(archive,view,ProjectionPolicy((chat,),best_effort=True), original_source=source)
         assert output.status=="valid-incomplete"
         messages=[json.loads(line) for line in (view/"messages.jsonl").read_bytes().splitlines()]
         assert len(messages)==2

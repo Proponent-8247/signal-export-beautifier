@@ -129,6 +129,33 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"export")
             self.assertEqual(verify_derivative(self.view).status,"valid-incomplete")
 
+    async def test_large_subset_uses_stdin_and_full_selection_uses_flag(self):
+        fixture(self.source)
+        app=create_app()
+        calls=[]
+        async def controlled(args,progress,selection=None):
+            calls.append((args,selection))
+            if args[0]=="list":
+                return 0,{"manifest_sha256":"a"*64,"conversations":[
+                    {"id":"b"*64+":conversation:"+str(i),"message_count":1,"label":str(i)}
+                    for i in range(600)]}
+            return 0,{"manifest_sha256":"c"*64}
+        with patch("signal_export_beautifier.tui.run_cli",side_effect=controlled):
+            async with app.run_test(size=(120,50)) as pilot:
+                self.set_paths(app)
+                await self.press(app,pilot,"list")
+                chats=app.query_one("#chats",SelectionList)
+                chats.select_all()
+                await self.press(app,pilot,"export")
+                self.assertIn("--all-chats",calls[-1][0])
+                self.assertIsNone(calls[-1][1])
+                chats.deselect(chats.get_option_at_index(0).value)
+                await self.press(app,pilot,"export")
+                self.assertIn("--chat-stdin",calls[-1][0])
+                self.assertNotIn("--chat",calls[-1][0])
+                self.assertEqual(len(calls[-1][1]),599)
+                self.assertLess(sum(len(v)+1 for v in calls[-1][0]),32767)
+
     async def test_stale_plan_refuses_changed_source(self):
         fixture(self.source)
         app=create_app()
@@ -146,7 +173,7 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         started=asyncio.Event()
         finish=asyncio.Event()
 
-        async def controlled(args,progress):
+        async def controlled(args,progress,selection=None):
             self.assertEqual(args[0],"plan")
             progress("inventory-frozen")
             started.set()

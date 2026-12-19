@@ -31,10 +31,10 @@ def _path(value):
     return str(Path(value).expanduser().absolute())
 
 
-async def run_cli(args, progress):
+async def run_cli(args, progress, selection=None):
     """Use the installed CLI, no shell, no raw output in terminal diagnostics."""
     process=await asyncio.create_subprocess_exec(sys.executable,"-I","-m",
-        "signal_export_beautifier",*args,stdin=asyncio.subprocess.DEVNULL,
+        "signal_export_beautifier",*args,stdin=asyncio.subprocess.PIPE if selection is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,
         env={**os.environ,"PYTHONUTF8":"1"})
 
@@ -44,8 +44,19 @@ async def run_cli(args, progress):
             if text.startswith("Progress: ") and text[10:] in PHASES:
                 progress(text[10:])
 
+    async def send_selection():
+        if selection is None:
+            return
+        try:
+            process.stdin.write(json.dumps(selection,ensure_ascii=True).encode("ascii"))
+            await process.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            process.stdin.close()
+
     try:
-        output,_=await asyncio.gather(process.stdout.read(),read_progress())
+        output,_,_=await asyncio.gather(process.stdout.read(),read_progress(),send_selection())
         code=await process.wait()
         return code,json.loads(output) if output.strip() else None
     finally:
@@ -102,6 +113,7 @@ def create_app():
                     yield Button("Clear selection",id="none")
                 yield Label("3. New derivative destination (not the original or private archive)")
                 yield Input(placeholder="New output directory",id="view")
+                yield Checkbox("Original source unavailable or unknown (detached archive)",id="detached")
                 yield Checkbox("Include verified media (may identify people)",id="media")
                 yield Checkbox("Show owner label",id="owner")
                 yield Select([("HTML","html"),("JSONL","jsonl"),("HTML and JSONL","both")],
@@ -142,6 +154,7 @@ def create_app():
                 chats.deselect_all()
                 return
             try:
+                selection=None
                 best=["--best-effort"] if self.checked("best") else []
                 archive=self.path("archive") if action!="verify-view" else None
                 if action in {"plan","build"}:
@@ -175,14 +188,23 @@ def create_app():
                         raise ValueError("Select at least one conversation.")
                     args=["export","-i",archive,"-o",view,"--expect-manifest-sha256",self.listing[1],
                           "--format",str(self.query_one("#format",Select).value),"--progress",*best]
-                    for key in chats.selected:
-                        args.extend(["--chat",key])
+                    if len(chats.selected)==chats.option_count:
+                        args.append("--all-chats")
+                    else:
+                        args.append("--chat-stdin")
+                        selection=list(chats.selected)
                     source=self.query_one("#source",Input).value
                     original=self.built_sources.get(archive)
                     if original is not None and source.strip() and _path(source)!=original:
                         raise ValueError("Keep the original source path used for this build.")
                     if original is not None or source.strip():
+                        if self.checked("detached"):
+                            raise ValueError("Do not select detached mode when the original source is known.")
                         args.extend(["--original-source",original or _path(source)])
+                    elif self.checked("detached"):
+                        args.append("--detached-source")
+                    else:
+                        raise ValueError("Supply the original export path or explicitly select detached mode.")
                     if self.checked("media"):
                         args.append("--include-media")
                     if self.checked("owner"):
@@ -211,11 +233,11 @@ def create_app():
             self.busy=True
             self.query_one("#form").disabled=True
             self.status("Running "+action+" ...")
-            self.run_worker(self.perform(action,args,state),exclusive=True,exit_on_error=False)
+            self.run_worker(self.perform(action,args,state,selection),exclusive=True,exit_on_error=False)
 
-        async def perform(self,action,args,state):
+        async def perform(self,action,args,state,selection=None):
             try:
-                code,result=await run_cli(args,lambda phase:self.status("Progress: "+phase))
+                code,result=await run_cli(args,lambda phase:self.status("Progress: "+phase),selection)
                 if code not in {0,3} or result is None:
                     self.status("Operation refused or failed. Check paths, permissions, selection and integrity. Exit "+str(code)+".")
                     return

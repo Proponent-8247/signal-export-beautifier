@@ -76,7 +76,7 @@ class CoverageTests(unittest.TestCase):
         namespace = result.manifest["namespace"]
         cls.bundle = base / "view"
         result = export_bundle(archive,cls.bundle,ProjectionPolicy(
-            (namespace+":conversation:10",namespace+":conversation:20"),best_effort=True))
+            (namespace+":conversation:10",namespace+":conversation:20"),best_effort=True), original_source=source)
         if result.status != "valid-incomplete" or result.manifest["summary"]["message_count"] != 350:
             raise AssertionError(result.status)
         if verify_derivative(cls.bundle,expected_sha256=result.manifest_sha256).status != "valid-incomplete":

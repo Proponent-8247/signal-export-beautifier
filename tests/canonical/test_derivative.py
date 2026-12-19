@@ -37,7 +37,7 @@ class DerivativeTests(unittest.TestCase):
 
     def test_scoped_both_formats_media_closure_and_move(self):
         policy=ProjectionPolicy((self.chat,), include_media=True)
-        result=export_bundle(self.archive,self.destination,policy)
+        result=export_bundle(self.archive,self.destination,policy, original_source=self.source)
         self.assertEqual(result.status,"valid-complete")
         self.assertEqual(result.manifest["summary"]["message_count"],2)
         for p in self.destination.rglob("*"):
@@ -57,18 +57,18 @@ class DerivativeTests(unittest.TestCase):
 
     def test_redaction_html_only_and_refuse_overwrite(self):
         policy=ProjectionPolicy((self.chat,),redact_literals=("synthetic",))
-        result=export_bundle(self.archive,self.destination,policy,formats=("html",))
+        result=export_bundle(self.archive,self.destination,policy,formats=("html",), original_source=self.source)
         self.assertEqual(result.status,"valid-complete")
         self.assertFalse((self.destination/"media").exists())
         self.assertFalse((self.destination/"messages.jsonl").exists())
         self.assertIn(b"[redacted]",(self.destination/"chunk-0.js").read_bytes())
         self.assertNotIn(b"synthetic",(self.destination/"search.js").read_bytes())
         with self.assertRaises(FileExistsError):
-            export_bundle(self.archive,self.destination,policy)
+            export_bundle(self.archive,self.destination,policy, original_source=self.source)
         self.assertEqual(verify_derivative(self.destination).status,"valid-complete")
 
     def test_jsonl_only_and_tamper(self):
-        result=export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("jsonl",))
+        result=export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("jsonl",), original_source=self.source)
         self.assertEqual(result.status,"valid-complete")
         self.assertFalse((self.destination/"export.html").exists())
         (self.destination/"messages.jsonl").write_bytes(b"{}\n")
@@ -76,7 +76,7 @@ class DerivativeTests(unittest.TestCase):
 
     def test_rehashed_derivative_with_false_media_signature_is_invalid(self):
         result=export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,),include_media=True),
-                             formats=("jsonl",))
+                             formats=("jsonl",), original_source=self.source)
         self.assertEqual(result.status,"valid-complete")
         path=self.destination/"messages.jsonl"
         messages=[json.loads(line) for line in path.read_bytes().splitlines()]
@@ -96,7 +96,7 @@ class DerivativeTests(unittest.TestCase):
         self.assertIn("referenced media signature mismatch",result.reason)
 
     def test_rehashed_complete_derivative_cannot_claim_incomplete_message(self):
-        export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("jsonl",))
+        export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("jsonl",), original_source=self.source)
         path=self.destination/"messages.jsonl"
         rows=[json.loads(line) for line in path.read_bytes().splitlines()]
         rows[0]["interpretation"]="incomplete"
@@ -113,7 +113,7 @@ class DerivativeTests(unittest.TestCase):
         self.assertIn("complete derivative contains incomplete message",result.reason)
 
     def test_rehashed_complete_derivative_cannot_claim_unrequested_media_available(self):
-        export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("jsonl",))
+        export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("jsonl",), original_source=self.source)
         path=self.destination/"messages.jsonl"
         rows=[json.loads(line) for line in path.read_bytes().splitlines()]
         rows[0]["attachments"][0]["state"]="unavailable"
@@ -129,9 +129,29 @@ class DerivativeTests(unittest.TestCase):
         self.assertEqual(result.status,"invalid")
         self.assertIn("attachment contradicts media policy",result.reason)
 
+    def test_source_guard_required_and_detached_cannot_write_into_original(self):
+        policy=ProjectionPolicy((self.chat,))
+        before={p.relative_to(self.source).as_posix() for p in self.source.rglob("*")}
+        with self.assertRaises(ValueError):
+            export_bundle(self.archive,self.destination,policy)
+        with self.assertRaises(ValueError):
+            export_bundle(self.archive,self.destination,policy,original_source=self.source,detached_source=True)
+        nested=self.source/"nested"
+        nested.mkdir()
+        before.add("nested")
+        with self.assertRaises(ValueError):
+            export_bundle(self.archive,nested/"new-view",policy,detached_source=True)
+        other=self.base/"other"
+        fixture(other)
+        with self.assertRaises(ValueError):
+            export_bundle(self.archive,nested/"new-view",policy,original_source=other)
+        self.assertEqual({p.relative_to(self.source).as_posix() for p in self.source.rglob("*")},before)
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(export_bundle(self.archive,self.destination,policy,detached_source=True).status,"valid-complete")
+
     def test_fault_no_publication(self):
         def fault(stage):
             if stage=="derivative-verified":raise OSError("synthetic failure")
         with self.assertRaises(OSError):
-            export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),fault=fault)
+            export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),fault=fault, original_source=self.source)
         self.assertFalse(self.destination.exists())

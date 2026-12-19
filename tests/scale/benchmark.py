@@ -110,7 +110,7 @@ def main():
         report["verify_seconds"]=time.monotonic()-start
         start=time.monotonic()
         chat=result.manifest["namespace"]+":conversation:2"
-        derivative=export_bundle(archive,view,ProjectionPolicy((chat,),include_media=bool(args.media_bytes)))
+        derivative=export_bundle(archive,view,ProjectionPolicy((chat,),include_media=bool(args.media_bytes)), original_source=source)
         if derivative.status!="valid-complete":
             raise AssertionError(derivative.status)
         report["export_seconds"]=time.monotonic()-start

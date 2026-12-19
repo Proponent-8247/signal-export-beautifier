@@ -129,10 +129,26 @@ def _emit(stage, objects, projection, formats):
     return sha256(raw).hexdigest()
 
 
+def _reject_source_ancestors(parent):
+    """Conservatively refuse destinations beneath recognizable export roots."""
+    parent.verify_root()
+    for path in (parent.path, *parent.path.parents):
+        with SecureRoot(path) as ancestor:
+            try:
+                metadata = ancestor.entry_type("metadata.json")
+                main = ancestor.entry_type("main.jsonl")
+            except FileNotFoundError:
+                continue
+            require(metadata!="file" or main!="file", "destination is inside a recognizable Signal export")
+    parent.verify_root()
+
+
 def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                   formats=("html", "jsonl"), fault=None, expected_manifest_sha256=None,
-                  original_source=None):
+                  original_source=None, detached_source=False):
     """Stage and verify a new scoped directory. Existing targets are refused."""
+    require(type(detached_source) is bool and (original_source is not None) != detached_source,
+            "supply original source or explicitly acknowledge detached source")
     archive, destination = Path(archive), Path(destination)
     if not formats or any(f not in EXPORTERS for f in formats) or len(set(formats)) != len(formats):
         raise ValueError("choose supported unique exporter formats")
@@ -142,7 +158,11 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
         original=guards.enter_context(SecureRoot(Path(original_source))) if original_source is not None else None
         preflight_destination(root.root, destination)
         if original is not None:
+            require(original.entry_type("metadata.json")=="file" and original.entry_type("main.jsonl")=="file",
+                    "original source streams required")
             preflight_destination(original, destination)
+        with SecureRoot(destination.parent) as parent:
+            _reject_source_ancestors(parent)
         pointer = _pointer(root)
         require(pointer is not None, "archive has no published generation")
         require(expected_manifest_sha256 is None or pointer["manifest_sha256"] == expected_manifest_sha256,
@@ -166,6 +186,7 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                                     media=media, source_verification="records-and-selected-media")
             fault("projection-planned")
             with SecureRoot(destination.parent) as parent:
+                _reject_source_ancestors(parent)
                 require(root.root.identity not in parent.ancestors, "derivative overlaps source archive")
                 if original is not None:
                     original.verify_root()
@@ -190,5 +211,6 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                 fault("derivative-verified")
                 if original is not None:
                     preflight_destination(original,destination)
+                _reject_source_ancestors(parent)
                 publish_directory(parent, name, destination.name, identity)
                 return checked

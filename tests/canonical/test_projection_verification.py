@@ -36,14 +36,14 @@ class ProjectionVerificationTests(unittest.TestCase):
                     yield stream
             chat=built.manifest["namespace"]+":conversation:2"
             with patch.object(PrivateDirectory,"read_file",guarded):
-                result=export_bundle(archive,root/"view",ProjectionPolicy((chat,)))
+                result=export_bundle(archive,root/"view",ProjectionPolicy((chat,)), original_source=source)
             self.assertTrue(opened)
             self.assertNotIn(digest,opened)
             self.assertEqual(result.status,"valid-complete")
             self.assertFalse((root/"view"/"media").exists())
             self.assertTrue(any("not reverified" in s for s in result.manifest["summary"]["notices"]))
             with self.assertRaises(InvalidArchive):
-                export_bundle(archive,root/"media-view",ProjectionPolicy((chat,),include_media=True))
+                export_bundle(archive,root/"media-view",ProjectionPolicy((chat,),include_media=True), original_source=source)
             self.assertFalse((root/"media-view").exists())
 
     def test_modified_canonical_records_still_rejected_without_media(self):
@@ -57,5 +57,5 @@ class ProjectionVerificationTests(unittest.TestCase):
             canonical.write_bytes(canonical.read_bytes()+b"{}\n")
             chat=built.manifest["namespace"]+":conversation:2"
             with self.assertRaises(InvalidArchive):
-                export_bundle(archive,root/"view",ProjectionPolicy((chat,)))
+                export_bundle(archive,root/"view",ProjectionPolicy((chat,)), original_source=source)
             self.assertFalse((root/"view").exists())

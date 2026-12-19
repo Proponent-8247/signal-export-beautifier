@@ -110,8 +110,8 @@ class MediaPreviewTests(unittest.TestCase):
         cls.view=base/"view"
         selected=tuple(result.manifest["namespace"]+":conversation:"+v for v in ("2","3"))
         cls.no_media=base/"without-media"
-        assert export_bundle(archive,cls.no_media,ProjectionPolicy(selected)).status=="valid-complete"
-        result=export_bundle(archive,cls.view,ProjectionPolicy(selected,include_media=True))
+        assert export_bundle(archive,cls.no_media,ProjectionPolicy(selected), original_source=source).status=="valid-complete"
+        result=export_bundle(archive,cls.view,ProjectionPolicy(selected,include_media=True), original_source=source)
         if result.status!="valid-complete":
             raise AssertionError(result.status)
         if len(list((cls.view/"media").iterdir()))!=len(cls.payloads):
@@ -262,14 +262,14 @@ class MediaPreviewTests(unittest.TestCase):
         expect(page.locator("#attachment-panel")).to_be_hidden()
         revision=page.locator(".revision.highlight")
         expect(revision).to_contain_text("nested gallery revision")
-        if revision.locator(".collection").count():
-            section=revision.locator(".collection").first
-            section.locator("summary").click()
-            expect(section.locator("a[download]")).to_have_count(16)
-            section.get_by_role("button",name="Next attachments").click()
-            expect(section.locator("a[download]")).to_have_count(16)
-            section.locator("summary").click()
-            expect(section.locator("a[download]")).to_have_count(0)
+        section=revision.locator(".collection").first
+        expect(section.locator("summary")).to_have_text("Attachments (505)")
+        section.locator("summary").click()
+        expect(section.locator("a[download]")).to_have_count(16)
+        section.get_by_role("button",name="Next attachments").click()
+        expect(section.locator("a[download]")).to_have_count(16)
+        section.locator("summary").click()
+        expect(section.locator("a[download]")).to_have_count(0)
         page.locator("#show-attachments").click()
         expect(page.locator("#attachment-results")).to_contain_text("512 matching attachments")
         expect(sizes).to_have_value("500")

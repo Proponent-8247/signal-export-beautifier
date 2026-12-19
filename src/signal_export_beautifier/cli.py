@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from collections import Counter
 from pathlib import Path
 import sys
@@ -149,10 +150,13 @@ def build_arg_parser():
     p.add_argument("--labels",action="store_true",help="Include private display labels in local output")
     p=command("export","Publish a new portable scoped derivative")
     source(p);output(p);best(p);expected(p)
-    p.add_argument("--original-source",type=_path,help="Optional original export directory to guard against destination overlap")
+    guard=p.add_mutually_exclusive_group(required=True)
+    guard.add_argument("--original-source",type=_path,help="Original export directory protected against destination overlap")
+    guard.add_argument("--detached-source",action="store_true",help="Explicitly acknowledge original source path is unavailable or unknown")
     p.add_argument("--progress",action="store_true",help="Emit non-sensitive phase progress to stderr")
     selection=p.add_mutually_exclusive_group(required=True)
     selection.add_argument("--chat",action="append",help="Stable ID from list; repeat to select multiple")
+    selection.add_argument("--chat-stdin",action="store_true",help="Read an explicit JSON array of stable IDs from redirected stdin")
     selection.add_argument("--all-chats",action="store_true",help="Explicitly select every interpreted conversation")
     media=p.add_mutually_exclusive_group()
     media.add_argument("--include-media",action="store_true",help="Include verified downloads and supported inline media previews")
@@ -203,14 +207,21 @@ def main(argv=None):
             return EXIT[result.status]
         if args.command=="export":
             result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256)
-            selection=tuple(v["id"] for v in chats) if args.all_chats else tuple(args.chat)
+            if args.chat_stdin:
+                require(not sys.stdin.isatty(), "redirected JSON selection required")
+                selected=json.loads(sys.stdin.read())
+                require(isinstance(selected,list) and all(isinstance(v,str) for v in selected),
+                        "JSON array of conversation IDs required")
+                selection=tuple(selected)
+            else:
+                selection=tuple(v["id"] for v in chats) if args.all_chats else tuple(args.chat)
             policy=ProjectionPolicy(selection,mode=args.mode,include_media=args.include_media,
                                     hide_owner=not args.show_owner,redact_literals=_redactions(args.redact_file),
                                     best_effort=args.best_effort)
             formats=("html","jsonl") if args.format=="both" else (args.format,)
             return _status(export_bundle(args.input,args.output,policy,formats=formats,
                                          expected_manifest_sha256=result.manifest_sha256, fault=_progress(args.progress),
-                                         original_source=args.original_source))
+                                         original_source=args.original_source, detached_source=args.detached_source))
         if args.command=="verify":
             with SecureRoot(args.input) as root:
                 private="FORMAT" in root.listdir()

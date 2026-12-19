@@ -41,7 +41,7 @@ def main():
         built=run("build","-i",source,"-o",archive,"--expect-source-sha256",plan["source_sha256"])
         assert built["status"]=="valid-complete"
         listed=run("list","-i",archive)
-        exported=run("export","-i",archive,"-o",view,"--chat",listed["conversations"][0]["id"],"--format","both")
+        exported=run("export","-i",archive,"-o",view,"--chat",listed["conversations"][0]["id"],"--format","both","--original-source",source)
         assert exported["status"]=="valid-complete"
         assert run("verify","-i",view,"--expect-manifest-sha256",exported["manifest_sha256"])["status"]=="valid-complete"
         assert (view/"export.html").is_file()

@@ -55,9 +55,9 @@ class RevisionScopeTests(unittest.TestCase):
             self.assertEqual(result.manifest["media_statuses"],{"resolved":1})
             chat=result.manifest["namespace"]+":conversation:2"
             with self.assertRaises(IncompleteProjection):
-                export_bundle(archive,root/"strict",ProjectionPolicy((chat,),include_media=True))
+                export_bundle(archive,root/"strict",ProjectionPolicy((chat,),include_media=True), original_source=source)
             view=root/"view"
-            exported=export_bundle(archive,view,ProjectionPolicy((chat,),include_media=True,best_effort=True))
+            exported=export_bundle(archive,view,ProjectionPolicy((chat,),include_media=True,best_effort=True), original_source=source)
             self.assertEqual(exported.status,"valid-incomplete")
             self.assertIn("revision-context-conflict",exported.manifest["summary"]["warnings"])
             self.assertFalse((view/"media").exists())

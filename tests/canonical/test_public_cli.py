@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from signal_export_beautifier.cli import main
 from test_generation import fixture
@@ -35,13 +36,13 @@ class CliTests(unittest.TestCase):
         status,listed,_=self.call("list","-i",self.archive)
         self.assertEqual(status,0)
         status,exported,_=self.call("export","-i",self.archive,"-o",self.view,
-                                     "--chat",listed["conversations"][0]["id"],"--format","both")
+                                     "--chat",listed["conversations"][0]["id"],"--format","both","--original-source",self.source)
         self.assertEqual(status,0)
         self.assertEqual(self.call("verify","-i",self.view,"--expect-manifest-sha256",
                                     exported["manifest_sha256"])[0],0)
         self.assertEqual(self.call("verify","-i",self.archive)[0],0)
         self.assertEqual(self.call("recover","-i",self.archive)[0],0)
-        self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--all-chats")[0],1)
+        self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--all-chats","--original-source",self.source)[0],1)
 
     def test_incomplete_exit_and_no_legacy_overwrite(self):
         fixture(self.source,unknown=True)
@@ -68,7 +69,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("Progress: candidate-verified",progress)
         self.assertNotIn(str(self.base),progress)
         status,exported,progress=self.call("export","-i",self.archive,"-o",self.view,
-                                           "--all-chats","--progress")
+                                           "--all-chats","--progress","--original-source",self.source)
         self.assertEqual(status,0)
         self.assertIn("Progress: source-verified",progress)
         self.assertIn("Progress: derivative-verified",progress)
@@ -88,3 +89,19 @@ class CliTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--all-chats",
                                    "--original-source",self.source)[0],0)
+
+    def test_explicit_guard_and_json_stdin_selection(self):
+        fixture(self.source)
+        self.assertEqual(self.call("build","-i",self.source,"-o",self.archive)[0],0)
+        _,listed,_=self.call("list","-i",self.archive)
+        chat=listed["conversations"][0]["id"]
+        with self.assertRaises(SystemExit) as refused:
+            self.call("export","-i",self.archive,"-o",self.view,"--all-chats")
+        self.assertEqual(refused.exception.code,2)
+        with patch("sys.stdin",io.StringIO(json.dumps([chat,chat]))):
+            self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--chat-stdin",
+                                       "--original-source",self.source)[0],1)
+        self.assertFalse(self.view.exists())
+        with patch("sys.stdin",io.StringIO(json.dumps([chat]))):
+            self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--chat-stdin",
+                                       "--original-source",self.source)[0],0)

@@ -11,3 +11,5 @@ The canonical derivative `manifest.json` contains format, exporter versions, com
 ## Scoped input verification
 
 List/export pin the private manifest digest, verify the exact file-name closure, raw metadata and JSONL bytes, canonical semantics, and media ledger. They do not open unrelated private object contents. Each emitted media blob is reverified against its full digest, size and signature. The derivative visibly distinguishes this record/selected-media coverage from full private archive verification. The separate verify operation checks every object. A complete scoped derivative does not certify unrequested object integrity.
+
+Export requires explicit original-source protection context or detached-source acknowledgement. Both modes reject recognizable source-export ancestors before staging and publication. Portable packages do not retain original local paths; detached acknowledgement is not proof of a historical source location.

@@ -84,7 +84,7 @@ class OfflineViewerTests(unittest.TestCase):
         _, result = build_archive(source, archive)
         chat = result.manifest["namespace"] + ":conversation:2"
         bundle = cls.base / "view"
-        export_bundle(archive, bundle, ProjectionPolicy((chat,),include_media=True))
+        export_bundle(archive, bundle, ProjectionPolicy((chat,),include_media=True), original_source=source)
         cls.bundle = cls.base / "moved-view"
         bundle.rename(cls.bundle)
         cls.playwright = sync_playwright().start()
