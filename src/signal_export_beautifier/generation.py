@@ -48,8 +48,6 @@ def _check_layout(root):
     require({"FORMAT", "LOCK", "generations"} <= names, "invalid archive directory layout")
     with root.read_file("FORMAT") as stream:
         require(stream.read(len(FORMAT_BYTES)+1) == FORMAT_BYTES, "not a private v1 archive root")
-    with root.read_file("LOCK") as stream:
-        require(len(stream.read(2)) == 1, "invalid archive directory layout")
     for name in names - {"FORMAT", "LOCK", "generations", "CURRENT"}:
         require(name.startswith("pending-") and HEX32.fullmatch(name[8:]), "unexpected archive-root entry")
     with root.subdirectory("generations"):
@@ -68,6 +66,9 @@ def preflight_archive_destination(source, destination):
                 _check_destination_parent(root.root)
                 if root.root.listdir():
                     _check_layout(root)
+                    # Only mutation preflight needs an unlocked one-byte LOCK.
+                    with root.read_file("LOCK") as stream:
+                        require(len(stream.read(2)) == 1, "invalid archive directory layout")
                     pointer=_pointer(root)
                     if pointer is not None:
                         with root.subdirectory("generations") as generations, generations.subdirectory(pointer["generation"]) as current:
@@ -237,8 +238,9 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                     result = verify_generation(path, expected_sha256=digest)
                     require(result.valid, "candidate failed integrity verification")
                     fault("candidate-verified")
-                    verify_snapshot(source, inventory, activity=activity)
+                    # Keep the historical fault seam before the final source check.
                     fault("source-reconciled")
+                    verify_snapshot(source, inventory, activity=activity)
                     if result.status != "valid-complete" and not best_effort:
                         raise IncompleteArchive("strict publication refused incomplete interpretation")
                     preflight_destination(source, destination)

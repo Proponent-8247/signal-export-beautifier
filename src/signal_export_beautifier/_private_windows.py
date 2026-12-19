@@ -177,16 +177,18 @@ class PrivateWindows:
         finally:
             self.api.k.LocalFree(sd)
 
-    def check_writable_directory(self, handle):
-        # Request add-file/add-directory rights without modifying the directory.
-        reopen=self.api.k.ReOpenFile
-        reopen.argtypes=[W.HANDLE,W.DWORD,W.DWORD,W.DWORD]
-        reopen.restype=W.HANDLE
-        opened=reopen(handle,0x001200a7,7,0x02200000)
-        if not opened or opened==C.c_void_p(-1).value:
-            raise C.WinError(C.get_last_error())
+    def check_writable_directory(self, handles, path):
+        # Request add-file/add-directory rights using the pinned ancestor.
+        # ReOpenFile requires a CreateFile handle; our ancestors use NtCreateFile.
+        if len(handles)>1:
+            opened=self._open(handles[-2],path.name,directory=True,access=0x001200a7,
+                              disposition=1,share=3)
+        else:
+            opened=self.api.k.CreateFileW(path.anchor,0x001200a7,3,None,3,0x02200000,None)
+            if not opened or opened==C.c_void_p(-1).value:
+                raise C.WinError(C.get_last_error())
         try:
-            if self.verify(opened,True)!=self.verify(handle,True):
+            if self.verify(opened,True)!=self.verify(handles[-1],True):
                 raise OSError("destination directory identity changed")
         finally:
             self.api.k.CloseHandle(opened)

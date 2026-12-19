@@ -281,6 +281,7 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"preflight")
             self.assertIn("destination-exists",app.result_history[0])
             self.assertIn("unknown-frame","\n".join(app.result_history))
+            self.assertIn("unknown-frame",str(app.query_one("#results",Static).render()))
             self.assertNotIn("UNKNOWN_CANARY","\n".join(events))
             self.assertNotIn(str(self.source),"\n".join(events))
 

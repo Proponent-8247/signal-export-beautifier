@@ -19,7 +19,7 @@ PHASES = {
     "objects-copied": "Source objects copied; indexing records",
     "records-indexed": "Index complete; writing canonical records",
     "records-written": "Canonical records written; writing manifest",
-    "source-reconciled": "Original reconciled; preparing publication",
+    "source-reconciled": "Final original-source reconciliation before publication",
     "manifest-written": "Manifest written; verifying candidate",
     "candidate-verified": "Candidate verified; checking source before publication",
     "pointer-staged": "Publishing verified archive",
@@ -217,7 +217,9 @@ def result_lines(command,code,result,failure=None):
             lines.append(f"  {count:,} {key}: "+_REASON_HELP.get(key,key.replace("-"," ")))
     media=counts("media_statuses")
     if media:
-        lines.append("Media: "+", ".join(f"{k}={v:,}" for k,v in sorted(media.items())))
+        unresolved=sum(v for k,v in media.items() if k!="resolved")
+        lines.append(f"Media: {sum(media.values()):,} total; {unresolved:,} unresolved")
+        lines.append("Media statuses: "+", ".join(f"{k}={v:,}" for k,v in sorted(media.items())))
     elif command in {"inspect","plan"}:
         lines.append("Media attachment resolution is checked during build, not inspection.")
     if isinstance(result.get("conversations"),list):

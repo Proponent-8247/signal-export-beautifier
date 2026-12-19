@@ -97,6 +97,16 @@ class GenerationTests(unittest.TestCase):
         self.assertLess(phases.index("candidate-verified"),phases.index("source-reconciled"))
         self.assertLess(phases.index("source-reconciled"),phases.index("pointer-staged"))
 
+    def test_source_mutation_at_reconciliation_hook_refused(self):
+        fixture(self.source)
+        original=(self.source/"main.jsonl").read_bytes()
+        def fault(stage):
+            if stage=="source-reconciled":
+                (self.source/"main.jsonl").write_bytes(original+b"\n")
+        with self.assertRaises((OSError,ValueError,RuntimeError)):
+            build_archive(self.source,self.destination,fault=fault)
+        self.assertFalse((self.destination/"CURRENT").exists())
+
     def test_strict_refusal_and_explicit_best_effort(self):
         fixture(self.source, missing=True, unknown=True)
         with self.assertRaises(IncompleteArchive):

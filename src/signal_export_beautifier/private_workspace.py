@@ -42,7 +42,7 @@ def _check_destination_parent(parent):
     if sys.platform == "win32":
         native=_native(parent)
         native.verify_parent(handle)
-        native.check_writable_directory(handle)
+        native.check_writable_directory(parent._backend._handles,parent.path)
     else:
         info = os.fstat(handle)
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
