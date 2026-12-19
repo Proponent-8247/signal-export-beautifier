@@ -1,4 +1,4 @@
-name: Draft dev36 testing archive
+name: Draft dev38 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: 4a82699489c697d0cfaf4b21b5138f144375d105
-      TAG: v1.0.0.dev36-test
-      ROOT: signal-export-beautifier-1.0.0.dev36
+      CANDIDATE: 5a39f726b1daa0a01781e10594f785936d7627ab
+      TAG: v1.0.0.dev38-test
+      ROOT: signal-export-beautifier-1.0.0.dev38
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: 4a82699489c697d0cfaf4b21b5138f144375d105
+          ref: 5a39f726b1daa0a01781e10594f785936d7627ab
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev36 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes default-on bounded parallel file hashing/copying/signatures/verification, a serial-mode checkbox and CLI switch, measured progress and source-profile version/type diagnostics. Unsupported profiles remain raw-preservation-only and Quick refuses them. Linux canonical matrix passed, Windows and remaining exact/independent acceptance pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
+            --draft --prerelease --title "v1.0.0.dev38 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes eight default I/O workers and validated -mt/--workers 1-256 overrides through launcher, TUI and CLI, serial-mode toggle, bounded queues and resource-exhaustion guidance. Also includes dev37 narrow incomplete recovery of a known v1 stream when the local metadata version key is absent; explicit best effort required. Exact candidate CI and independent acceptance pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
