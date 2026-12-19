@@ -1,4 +1,5 @@
 """Generated-derivative multi-chat, accessibility and appearance acceptance checks."""
+import base64
 import functools
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -220,4 +221,69 @@ class CoverageTests(unittest.TestCase):
         expect(page.locator("#profile-content")).to_contain_text("Synthetic Alpha")
         expect(page.locator("#profile-content")).to_contain_text("profileGivenName")
         expect(page.locator("#profile-content")).not_to_contain_text("UNSELECTED_PERSON_CANARY")
+        self.assertEqual(errors,[])
+
+    def test_dense_membership_and_message_details_are_paged(self):
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+        base=Path(temp.name).resolve();source=base/"source";source.mkdir()
+        (source/"metadata.json").write_bytes(b'{"version":1}\n')
+        people=list(range(10,210))
+        aci={n:base64.b64encode(n.to_bytes(16,"big")).decode() for n in people}
+        rows=[{"version":"1"},{"recipient":{"id":"1","self":{}}}]
+        rows.extend({"recipient":{"id":str(n),"contact":{"aci":aci[n],"profileGivenName":f"Member {n:03d}"}}} for n in people)
+        rows.extend([{"recipient":{"id":"2","group":{"masterKey":"PRIVATE_GROUP_KEY_CANARY","snapshot":{
+            "title":{"title":"Dense group"},"members":[{"userId":aci[n],"role":2 if n==10 else 1} for n in people[:-3]],
+            "membersPendingProfileKey":[{"member":{"userId":aci[207],"role":1},"addedByUserId":aci[10],"timestamp":"1"}],
+            "membersPendingAdminApproval":[{"userId":aci[208],"timestamp":"2"}],
+            "membersBanned":[{"userId":aci[209],"timestamp":"3"}]}}}},{"chat":{"id":"3","recipientId":"2"}}])
+        def item(stamp,content,outgoing=None):
+            return {"chatItem":{"chatId":"3","authorId":"1","dateSent":str(stamp),
+                    "outgoing":outgoing or {},**content}}
+        reactions=[{"emoji":"👍","authorId":str(n),"sentTimestamp":str(n+1000)} for n in people]
+        delivery=[{"recipientId":str(n),"timestamp":str(n+2000),"sent":{"sealedSender":False}} for n in people]
+        rows.append(item(1700000000000,{"standardMessage":{"text":{"body":"Dense message"},"reactions":reactions}},{"sendStatus":delivery}))
+        options=[{"option":f"Option {n:03d}","votes":[{"voterId":str(v),"voteCount":1} for v in people] if n==0 else []} for n in range(40)]
+        rows.append(item(1700000000001,{"poll":{"question":"Dense poll","options":options,"allowMultiple":True}}))
+        rows.append(item(1700000000002,{"updateMessage":{"groupChange":{"updates":[{"groupNameUpdate":{"updaterAci":aci[10],"newGroupName":"Renamed dense group"}}]}}}))
+        with (source/"main.jsonl").open("wb") as stream:
+            for row in rows:stream.write(json.dumps(row,separators=(",",":")).encode()+b"\n")
+        archive=base/"archive";_,result=build_archive(source,archive)
+        destination=base/"view"
+        export=export_bundle(archive,destination,ProjectionPolicy((result.manifest["namespace"]+":conversation:3",),mode="private-viewer"),original_source=source)
+        self.assertEqual(export.status,"valid-complete")
+        self.assertEqual(verify_derivative(destination).status,"valid-complete")
+        for path in destination.rglob("*"):
+            if path.is_file():self.assertNotIn(b"PRIVATE_GROUP_KEY_CANARY",path.read_bytes())
+        context=self.browser.new_context(offline=True);self.addCleanup(context.close)
+        page=context.new_page();errors=[];page.on("pageerror",lambda error:errors.append(str(error)))
+        page.goto((destination/"export.html").as_uri())
+        messages=page.locator("#messages article.message");expect(messages).to_have_count(3)
+        expect(messages.nth(2)).to_contain_text("Renamed dense group")
+        first=messages.first
+        expect(first.locator(".reaction")).to_have_count(0)
+        first.get_by_text("Reactions (200)",exact=True).click()
+        expect(first.locator(".reaction")).to_have_count(16)
+        first.get_by_role("button",name="Next reactions",exact=True).click()
+        expect(first.locator(".reaction").first).to_contain_text("Member 026")
+        first.get_by_text("Delivery details (200)",exact=True).click()
+        expect(first.get_by_role("navigation",name="Delivery details pages")).to_contain_text("1–16 of 200")
+        first.get_by_role("button",name="Next delivery details",exact=True).click()
+        expect(first.get_by_role("navigation",name="Delivery details pages")).to_contain_text("17–32 of 200")
+        poll=messages.nth(1);poll.get_by_text("Poll options (40)",exact=True).click()
+        expect(poll.locator(".poll-option")).to_have_count(16)
+        poll.get_by_text("Votes (200)",exact=True).click()
+        expect(poll.get_by_role("navigation",name="Votes pages")).to_contain_text("1–16 of 200")
+        poll.get_by_role("button",name="Next votes",exact=True).click()
+        expect(poll.get_by_role("navigation",name="Votes pages")).to_contain_text("17–32 of 200")
+        self.assertLess(page.locator("#messages *").count(),1000)
+        page.locator("#show-profiles").click()
+        expect(page.locator("#profile-content")).to_contain_text("Group membership (200)")
+        page.get_by_text("Membership entries (200)",exact=True).click()
+        members=page.locator(".member-card");expect(members).to_have_count(16)
+        expect(members.first).to_contain_text("ADMINISTRATOR")
+        for _ in range(12):page.get_by_role("button",name="Next membership entries",exact=True).click()
+        expect(members).to_have_count(8)
+        expect(members.nth(5)).to_contain_text("invited")
+        expect(members.nth(6)).to_contain_text("pending-approval")
+        expect(members.nth(7)).to_contain_text("banned")
         self.assertEqual(errors,[])
