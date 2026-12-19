@@ -368,6 +368,16 @@ def _typed_fields(obj: dict[str, Any], fields: dict[str, str],
     return result
 
 
+def _group_member(value, diagnostics):
+    member = _object(value)
+    schema = {"userId":"string", "role":"enum", "joinedAtVersion":"uint32",
+              "labelEmoji":"string", "labelString":"string"}
+    _fields(member,set(schema),diagnostics)
+    if not member.get("userId"):
+        diagnostics.add("missing-group-member-id")
+    return _typed_fields(member,schema,diagnostics)
+
+
 def _recipient_profile(variant: str | None, obj: dict[str, Any],
                        diagnostics: set[str]) -> dict[str, Any] | None:
     if variant is None:
@@ -416,19 +426,40 @@ def _recipient_profile(variant: str | None, obj: dict[str, Any],
                     attribute = _object(snapshot[key])
                     _fields(attribute, {field}, diagnostics)
                     group[key] = _optional_string(attribute, field)
-            members = []
-            for value in _array(snapshot, "members"):
-                member = _object(value)
-                schema = {"userId": "string", "role": "enum", "joinedAtVersion": "uint32",
-                          "labelEmoji": "string", "labelString": "string"}
-                _fields(member, set(schema), diagnostics)
-                members.append(_typed_fields(member, schema, diagnostics))
-            group["members"] = members
-            for key in ("membersPendingProfileKey", "membersPendingAdminApproval", "membersBanned",
-                        "accessControl", "disappearingMessagesTimer"):
+            if "members" in snapshot:
+                group["members"]=[_group_member(value,diagnostics) for value in _array(snapshot,"members")]
+            if "membersPendingProfileKey" in snapshot:
+                invites=[]
+                for value in _array(snapshot,"membersPendingProfileKey"):
+                    entry=_object(value)
+                    _fields(entry,{"member","addedByUserId","timestamp"},diagnostics)
+                    typed=_typed_fields(entry,{"addedByUserId":"string","timestamp":"uint64"},diagnostics)
+                    typed["member"]=_group_member(entry.get("member"),diagnostics)
+                    invites.append(typed)
+                group["membersPendingProfileKey"]=invites
+            for key in ("membersPendingAdminApproval","membersBanned"):
                 if key in snapshot:
-                    group[key] = snapshot[key]
-                    diagnostics.add("uninterpreted-group-snapshot-field")
+                    members=[]
+                    for value in _array(snapshot,key):
+                        entry=_object(value)
+                        schema={"userId":"string","timestamp":"uint64"}
+                        _fields(entry,set(schema),diagnostics)
+                        if not entry.get("userId"):
+                            diagnostics.add("missing-group-member-id")
+                        members.append(_typed_fields(entry,schema,diagnostics))
+                    group[key]=members
+            if "accessControl" in snapshot:
+                access=_object(snapshot["accessControl"])
+                fields={"attributes","members","addFromInviteLink","memberLabel"}
+                _fields(access,fields,diagnostics)
+                typed={}
+                for key in sorted(fields & access.keys()):
+                    typed[key]=_enum_value(access[key],("UNKNOWN","ANY","MEMBER","ADMINISTRATOR","UNSATISFIABLE"),diagnostics)
+                group["accessControl"]=typed
+            if "disappearingMessagesTimer" in snapshot:
+                timer=_object(snapshot["disappearingMessagesTimer"])
+                _fields(timer,{"disappearingMessagesDuration"},diagnostics)
+                group["disappearingMessagesTimer"]=_typed_fields(timer,{"disappearingMessagesDuration":"uint32"},diagnostics)
             profile["snapshot"] = group
         return profile
     if variant == "self":

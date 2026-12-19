@@ -89,3 +89,28 @@ class DomainCoverageTests(unittest.TestCase):
         self.assertEqual(payload["body"],body)
         self.assertEqual(payload["body_ranges"],ranges)
         self.assertEqual(payload["body_range_unit"],"utf16-code-unit")
+
+    def test_group_membership_states_and_access_fields(self):
+        import base64
+        aci=base64.b64encode(bytes(range(16))).decode()
+        pni=base64.b64encode(bytes(range(16,32))).decode()
+        service=base64.b64encode(b"\x01"+bytes(range(16,32))).decode()
+        data=b"".join(LINES[:1])+frame({"recipient":{"id":"1","contact":{"aci":aci}}})
+        data+=frame({"recipient":{"id":"3","contact":{"pni":pni}}})
+        group={"title":{"title":"Synthetic group"},"members":[{"userId":aci,"role":2,"joinedAtVersion":4}],
+               "membersPendingProfileKey":[{"member":{"userId":service,"role":1},"addedByUserId":aci,"timestamp":"123"}],
+               "membersPendingAdminApproval":[{"userId":aci,"timestamp":"124"}],
+               "membersBanned":[{"userId":service,"timestamp":"125"}],
+               "accessControl":{"members":2,"attributes":"ADMINISTRATOR"},
+               "disappearingMessagesTimer":{"disappearingMessagesDuration":60}}
+        data+=frame({"recipient":{"id":"4","group":{"snapshot":group}}})
+        reader,records=scan(data)
+        result=RelationshipIndex.build(reader.namespace,records).resolve(records[-1])
+        self.assertEqual(result.disposition,"interpreted")
+        snapshot=result.payload["profile"]["snapshot"]
+        self.assertEqual(snapshot["members"][0]["recipient_ref"],reader.namespace+":recipient:1")
+        self.assertEqual(snapshot["membersPendingProfileKey"][0]["member"]["recipient_ref"],reader.namespace+":recipient:3")
+        self.assertEqual(snapshot["membersPendingProfileKey"][0]["inviter_ref"],reader.namespace+":recipient:1")
+        self.assertEqual(snapshot["membersBanned"][0]["recipient_status"],"resolved")
+        self.assertEqual(snapshot["accessControl"]["members"],"MEMBER")
+        self.assertEqual(snapshot["disappearingMessagesTimer"]["disappearingMessagesDuration"],60)

@@ -38,6 +38,15 @@ def _service_key(kind, value):
     return None
 
 
+def group_members(profile):
+    """Yield membership state, member, and enclosing membership record."""
+    group=(profile or {}).get("snapshot") or {}
+    for key,state in (("members","member"),("membersPendingProfileKey","invited"),
+                      ("membersPendingAdminApproval","pending-approval"),("membersBanned","banned")):
+        for entry in group.get(key,[]):
+            yield state,entry["member"] if state=="invited" else entry,entry
+
+
 class RelationshipIndex:
     """A derived index containing identity counts and exact quote candidates.
 
@@ -188,6 +197,18 @@ class RelationshipIndex:
         if state != "resolved":
             diagnostics.add("event-target-" + state)
 
+    def _resolve_member(self, entry, kind, field, prefix, diagnostics):
+        value=entry.get(field)
+        key=_service_key(kind,value) if isinstance(value,str) and value else None
+        candidate,count=self._services.get(key,("",0))
+        state=self._status(candidate) if count==1 else "ambiguous" if count>1 else "unresolved"
+        if state=="ambiguous":
+            diagnostics.add("ambiguous-group-membership-identity")
+        if value and key is None:
+            diagnostics.add("invalid-group-membership-service-id")
+        entry[prefix+"_status"]=state
+        entry[prefix+"_ref"]=candidate if state=="resolved" else None
+
     def resolve(self, record: CanonicalRecord) -> CanonicalRecord:
         if not self._sealed:
             raise RuntimeError("relationship index is not sealed")
@@ -200,6 +221,12 @@ class RelationshipIndex:
             payload["identity_status"] = self._status(payload["entity_id"])
             if payload["identity_status"] != "resolved":
                 diagnostics.add("native-identity-ambiguous")
+        if record.kind=="recipient" and payload.get("variant")=="group":
+            for state,member,entry in group_members(payload.get("profile")):
+                self._resolve_member(member,"aci" if state in {"member","pending-approval"} else "service",
+                                     "userId","recipient",diagnostics)
+                if state=="invited" and "addedByUserId" in entry:
+                    self._resolve_member(entry,"aci","addedByUserId","inviter",diagnostics)
         if record.kind == "chat":
             self._required(payload, "recipient_ref", "recipient_status", diagnostics)
         if record.kind == "adHocCall":
