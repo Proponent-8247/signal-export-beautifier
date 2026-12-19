@@ -4,11 +4,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 
 from signal_export_beautifier.diagnostics import FAILURES, PHASES, failure_code, parse_activity, activity_description, result_lines
 from signal_export_beautifier.pathrules import UnsafePathError
-from signal_export_beautifier.acquisition import snapshot
+from signal_export_beautifier.acquisition import snapshot, map_files, FileActivity
 from signal_export_beautifier.securefs import SecureRoot, _access_error
 
 
@@ -45,6 +47,50 @@ class DiagnosticsTests(unittest.TestCase):
                           "Activity: scan-source SECRET_CANARY -1 0 -1","Activity: invalid 0 0 0 0"):
                 self.assertIsNone(parse_activity(value))
 
+    def test_parallel_map_bounded_order_serial_and_join(self):
+        caller=threading.get_ident()
+        self.assertEqual(map_files(lambda _:threading.get_ident(),range(8),multithreading=False),[caller]*8)
+        barrier=threading.Barrier(2)
+        lock=threading.Lock()
+        active=peak=0
+        def work(i):
+            nonlocal active,peak
+            with lock:
+                active+=1
+                peak=max(active,peak)
+            try:
+                if i<2:
+                    barrier.wait(timeout=5)
+                return i
+            finally:
+                with lock:
+                    active-=1
+        with patch("signal_export_beautifier.acquisition.os.cpu_count",return_value=4):
+            self.assertEqual(map_files(work,range(20)),list(range(20)))
+            self.assertGreaterEqual(peak,2)
+            self.assertLessEqual(peak,4)
+            self.assertEqual(active,0)
+            def fail(i):
+                if i==0:
+                    raise OSError("synthetic worker failure")
+                return work(i+2)
+            with self.assertRaises(OSError):
+                map_files(fail,range(20))
+            self.assertEqual(active,0)
+
+    def test_thread_safe_progress_and_new_protocol(self):
+        events=[]
+        counter=FileActivity(lambda *v,force=False:events.append(v),"verify-archive-files",64,64)
+        def work(i):
+            counter.advance(1)
+            counter.finished()
+        map_files(work,range(64))
+        counter.report(force=True)
+        self.assertEqual(events[-1],("verify-archive-files",64,64,64,64))
+        self.assertEqual([e[1] for e in events],sorted(e[1] for e in events))
+        self.assertEqual([e[3] for e in events],sorted(e[3] for e in events))
+        self.assertEqual(parse_activity("Activity: verify-archive-files 64 64 64 64"),events[-1])
+
     def test_phase_rate_eta_and_result_privacy(self):
         text=activity_description(("copy-source",2*1048576,8*1048576,1,4),2)
         self.assertIn("1.0 MiB/s",text)
@@ -55,6 +101,13 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIn("1 incomplete",lines)
         self.assertIn("unknown-frame",lines)
         self.assertNotIn("SECRET_CANARY",lines)
+        profile="\n".join(result_lines("inspect",3,{"status":"inspected","source_profile":{
+            "metadata_version":"integer:2","header_version":"SECRET_CANARY","supported":False}}))
+        self.assertIn("metadata=integer:2",profile)
+        self.assertIn("header=unknown",profile)
+        self.assertNotIn("SECRET_CANARY",profile)
+        self.assertIn("raw preservation only",profile)
+        self.assertIn("Verified raw preservation","\n".join(result_lines("build",3,{"status":"valid-incomplete"},"incomplete")))
 
     def test_named_home_rejected_without_traceback_or_path(self):
         run=subprocess.run([sys.executable,"-m","signal_export_beautifier","inspect",

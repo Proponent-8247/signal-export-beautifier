@@ -43,6 +43,10 @@ class ContractTests(unittest.TestCase):
         reader, records = self.scan(metadata=b'{"version":2}')
         self.assertTrue(all(r.disposition != "interpreted" for r in records))
         self.assertFalse(reader.summary.interpretation_complete)
+        self.assertEqual(reader.profile,{"metadata_version":"integer:2","header_version":"decimal-string:1","supported":False})
+        reader,_=self.scan(metadata=b'{"version":"PRIVATE_CANARY"}')
+        self.assertEqual(reader.profile["metadata_version"],"other-string")
+        self.assertNotIn("PRIVATE_CANARY",str(reader.profile))
 
     def test_timestamp_units_and_invalid(self):
         self.assertEqual(timestamp({"dateSent": "0"}, "dateSent")["status"], "known")

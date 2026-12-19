@@ -35,6 +35,15 @@ class DerivativeTests(unittest.TestCase):
         _, self.result=build_archive(self.source,self.archive)
         self.chat=self.result.manifest["namespace"]+":conversation:2"
 
+    def test_serial_parallel_derivative_equivalence(self):
+        policy=ProjectionPolicy((self.chat,),include_media=True)
+        serial=self.base/"serial"
+        one=export_bundle(self.archive,serial,policy,original_source=self.source,multithreading=False)
+        two=export_bundle(self.archive,self.destination,policy,original_source=self.source,multithreading=True)
+        self.assertEqual(one.status,"valid-complete")
+        self.assertEqual(one.manifest_sha256,two.manifest_sha256)
+        self.assertEqual(verify_derivative(self.destination,multithreading=False).manifest_sha256,two.manifest_sha256)
+
     def test_scoped_both_formats_media_closure_and_move(self):
         policy=ProjectionPolicy((self.chat,), include_media=True)
         result=export_bundle(self.archive,self.destination,policy, original_source=self.source)

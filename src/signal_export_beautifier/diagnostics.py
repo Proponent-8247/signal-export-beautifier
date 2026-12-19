@@ -1,5 +1,6 @@
 """Fixed, non-sensitive operation phases and failure categories."""
 import errno
+import re
 
 from .canonical import SourceChangedError
 from .manifest import InvalidArchive, UnsupportedArchive
@@ -200,6 +201,23 @@ def result_lines(command,code,result,failure=None):
     status=result.get("status")
     if status in {"planned","inspected","preflight-passed","valid-complete","valid-incomplete","refused-incomplete","invalid","unsupported"}:
         lines[0]+=f" | {status}"
+    if status=="valid-incomplete":
+        lines.append("Verified raw preservation; interpretation incomplete." if command=="build" else
+                     "Verified incomplete output; some content is not interpreted.")
+    if status=="refused-incomplete":
+        lines.append("Strict publication refused; no new generation published.")
+    profile=result.get("source_profile")
+    if isinstance(profile,dict):
+        def safe_version(value):
+            if isinstance(value,str) and (value in {"invalid-object","missing","integer:out-of-range","other-string",
+                    "boolean","null","noninteger-number","non-scalar"} or re.fullmatch(r"(?:integer|decimal-string):[0-9]{1,3}",value)):
+                return value
+            return "unknown"
+        lines.append("Source profile: metadata="+safe_version(profile.get("metadata_version"))+
+                     "; header="+safe_version(profile.get("header_version"))+
+                     " (expected integer:1 / decimal-string:1)")
+        if profile.get("supported") is False:
+            lines.append("Unsupported source profile: raw preservation only; best effort cannot interpret its conversations.")
     if type(result.get("files")) is int and type(result.get("bytes")) is int:
         lines.append(f"Inventory: {result['files']:,} files; {result['bytes']/1048576:,.1f} MiB")
     def counts(key):

@@ -895,6 +895,26 @@ FRAME_NAMES = {"account", "recipient", "chat", "chatItem", "installedStickerPack
 RECIPIENT_VARIANTS = {"contact", "group", "distributionList", "self", "releaseNotes", "callLink", "deletedContact"}
 
 
+def _version_description(obj):
+    """Only bounded version numbers and types; never echo arbitrary strings."""
+    if obj is None:
+        return "invalid-object"
+    if "version" not in obj:
+        return "missing"
+    value=obj["version"]
+    if type(value) is int:
+        return f"integer:{value}" if 0<=value<=999 else "integer:out-of-range"
+    if isinstance(value,str):
+        return "decimal-string:"+value if re.fullmatch(r"[0-9]{1,3}",value) else "other-string"
+    if type(value) is bool:
+        return "boolean"
+    if value is None:
+        return "null"
+    if isinstance(value,Decimal):
+        return "noninteger-number"
+    return "non-scalar"
+
+
 class CanonicalReader:
     """Single-use streaming adapter. No complete summary until fully consumed."""
 
@@ -907,6 +927,7 @@ class CanonicalReader:
         self.namespace = sha256(encoded.encode("ascii")).hexdigest()
         self._started = False
         self._summary: ScanSummary | None = None
+        self.profile = None
         self._native: set[str] = set()
 
     @property
@@ -999,12 +1020,15 @@ class CanonicalReader:
             metadata_ok = False
             metadata_error = str(exc)
         first = self._main.readline()
+        header = None
         try:
             header = _object(decode_json(first))
             header_ok = header.get("version") == "1"
         except InvalidRecord:
             header_ok = False
         compatible = metadata_ok and header_ok
+        self.profile={"metadata_version":_version_description(metadata),
+                      "header_version":_version_description(header),"supported":compatible}
         metadata_disposition = ("interpreted" if compatible and metadata.keys() == {"version"} else
                                 "malformed" if metadata is None else "unsupported")
         diagnostics = () if metadata_disposition == "interpreted" else (

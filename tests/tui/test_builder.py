@@ -267,6 +267,21 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"plan")
             self.assertIsNotNone(app.plan)
 
+    async def test_multithreading_toggle_propagates_to_cli(self):
+        fixture(self.source)
+        events=[]
+        app=create_app(trace=events.append)
+        async with app.run_test(size=(100,40)) as pilot:
+            self.set_paths(app)
+            toggle=app.query_one("#multithreading",Checkbox)
+            self.assertTrue(toggle.value)
+            await self.press(app,pilot,"inspect")
+            self.assertIn("multithreading=on",events)
+            toggle.value=False
+            await self.press(app,pilot,"inspect")
+            self.assertIn("multithreading=off",events)
+            self.assertIn("0 incomplete",app.result_history[0])
+
     async def test_inspection_results_persist_across_preflight(self):
         fixture(self.source,unknown=True)
         events=[]

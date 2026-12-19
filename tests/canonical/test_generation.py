@@ -62,6 +62,28 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(sha256((objects / digest).read_bytes()).hexdigest(), digest)
         self.assertEqual(verify_current(self.destination, expected_sha256="0"*64).status, "invalid")
 
+    def test_serial_parallel_archive_equivalence_and_worker_failure(self):
+        fixture(self.source)
+        for number in range(19):
+            (self.source/f"blob-{number}.bin").write_bytes(bytes([number])*8192)
+        serial=self.base/"serial"
+        a,one=build_archive(self.source,serial,multithreading=False)
+        b,two=build_archive(self.source,self.destination,multithreading=True)
+        self.assertEqual(one.status,"valid-complete")
+        self.assertEqual(one.manifest_sha256,two.manifest_sha256)
+        self.assertEqual(verify_current(self.destination,multithreading=False).manifest_sha256,two.manifest_sha256)
+        previous=(self.destination/"CURRENT").read_bytes()
+        from signal_export_beautifier.generation import copy_inventory_file
+        def fail(source,entry,sink,**kwargs):
+            if entry.name=="blob-3.bin":
+                raise OSError("synthetic worker failure")
+            return copy_inventory_file(source,entry,sink,**kwargs)
+        with patch("signal_export_beautifier.generation.copy_inventory_file",side_effect=fail):
+            with self.assertRaises(OSError):
+                build_archive(self.source,self.destination,multithreading=True)
+        self.assertEqual((self.destination/"CURRENT").read_bytes(),previous)
+        self.assertEqual(verify_current(self.destination).status,"valid-complete")
+
     def test_empty_existing_archive_accepts_ordinary_permissions(self):
         fixture(self.source)
         self.destination.mkdir(mode=0o755)

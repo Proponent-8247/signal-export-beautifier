@@ -25,6 +25,15 @@ class CliTests(unittest.TestCase):
             status=main([str(v) for v in args])
         return status,json.loads(stdout.getvalue()) if stdout.getvalue() else None,stderr.getvalue()
 
+    def test_serial_cli_and_unsupported_source_profile(self):
+        fixture(self.source)
+        (self.source/"metadata.json").write_bytes(b'{"version":"2"}')
+        code,report,_=self.call("inspect","-i",self.source,"--no-multithreading")
+        self.assertEqual(code,3)
+        self.assertEqual(report["source_profile"],{"metadata_version":"decimal-string:2","header_version":"decimal-string:1","supported":False})
+        self.assertEqual(report["conversation_ids"],[])
+        self.assertFalse(self.archive.exists())
+
     def test_end_to_end_noninteractive(self):
         fixture(self.source)
         status,plan,_=self.call("plan","-i",self.source,"-o",self.archive)

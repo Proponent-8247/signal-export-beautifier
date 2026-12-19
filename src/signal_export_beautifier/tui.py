@@ -472,6 +472,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                     yield Button("Inspect source (fast)",id="inspect")
                     yield Button("Check paths (read-only)",id="preflight")
                 yield Static("Inspect shows record counts and reasons without hashing media. Check paths tests the current workflow destination before processing.", classes="note", markup=False)
+                yield Checkbox("Multithreading (faster independent file I/O)",value=True,id="multithreading")
+                yield Static("On by default: up to four I/O workers. Turn off for serial processing or slower/shared disks.",classes="note",markup=False)
                 yield Checkbox("Best effort: allow explicitly marked incomplete output",id="best")
                 yield Static("Leave off for strict completeness. Enable only after reviewing missing or unsupported records.", classes="note", markup=False)
                 with Vertical(id="quick-controls"):
@@ -538,6 +540,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                 "archive": "Full source preservation and reusable processing data, not HTML/JSONL. Never share it.",
                 "browse-archive": "Choose an existing archive or name a new folder under a selected parent.",
                 "best": "Allow marked incomplete results instead of strict refusal.",
+                "multithreading": "Parallel hashing, copying and file verification; turn off to compare performance or troubleshoot.",
                 "plan": "Inspect and pin the source inventory without writing.",
                 "build": "Preserve the exact source and verify a new archive generation.",
                 "list": "Verify the archive and load its conversation list.",
@@ -619,7 +622,11 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
 
         async def execute_cli(self,args,selection=None):
             self.last_failure=None
+            args=list(args)
+            if not self.checked("multithreading"):
+                args.append("--no-multithreading")
             trace("command="+args[0])
+            trace("multithreading="+("off" if "--no-multithreading" in args else "on"))
             self.progress("launch-command")
             code,result=await run_cli(args,self.progress,selection)
             trace("exit="+str(code))
@@ -845,6 +852,9 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                      for item in result["conversations"]]
             self.query_one("#chats",SelectionList).add_options(options)
             self.listing=(archive,result["manifest_sha256"],code==3)
+            if not options:
+                self.status("No interpreted conversations available. See Results; raw preservation does not imply readable messages.")
+                return
             self.status(f"Loaded {len(options)} conversations. Select explicitly."
                         +(" Archive is incomplete." if code==3 else ""))
 
@@ -880,6 +890,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             code,result=await self.execute_cli(["plan","-i",str(source),"-o",archive])
             if result is None or code not in {0,3} or (code==3 and not best):
                 raise ValueError("Plan refused or incomplete; review source and best-effort option.")
+            if (result.get("source_profile") or {}).get("supported") is False:
+                raise ValueError("Unsupported source profile; Quick cannot produce interpreted conversations.")
             self.operation_step="(step 2/3: build)"
             code,built=await self.execute_cli(["build","-i",str(source),"-o",archive,
                                      "--expect-source-sha256",result["source_sha256"],"--progress",*best])

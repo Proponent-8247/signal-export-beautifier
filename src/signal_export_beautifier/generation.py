@@ -177,7 +177,7 @@ def _emit_generation(source, inventory, generation, fault, activity=None, summar
     generation.write_bytes("manifest.json", raw)
     fault("manifest-written")
     if summary is not None:
-        summary.update(dispositions=dict(record_counts), incomplete_reasons=dict(reasons), media_statuses=dict(media_counts))
+        summary.update(dispositions=dict(record_counts), incomplete_reasons=dict(reasons), media_statuses=dict(media_counts),source_profile=reader.profile)
     return sha256(raw).hexdigest()
 
 

@@ -76,13 +76,13 @@ def _status(result, diagnostic=lambda _: None):
     return EXIT.get(result.status, 1)
 
 
-def _source_report(source, destination=None, *, full=False, progress=lambda _: None, activity=None):
+def _source_report(source, destination=None, *, full=False, progress=lambda _: None, activity=None,multithreading=True):
     with SecureRoot(source) as root:
         if destination is not None:
             progress("preflight-destination")
             preflight_archive_destination(root, destination)
         progress("scan-source")
-        inv = snapshot(root, include_media=full, activity=activity)
+        inv = snapshot(root, include_media=full, activity=activity,multithreading=multithreading)
         progress("index-source")
         with root.open_file("metadata.json") as metadata, root.open_file("main.jsonl") as main:
             reader = CanonicalReader(metadata, main)
@@ -101,24 +101,25 @@ def _source_report(source, destination=None, *, full=False, progress=lambda _: N
                 if item.kind == "chat" and item.payload and item.payload.get("entity_id"):
                     chats.append(item.payload["entity_id"])
         progress("recheck-source")
-        require(snapshot(root, include_media=full, activity=activity, phase="recheck-source", expected=inv) == inv, "source changed during inspection")
+        require(snapshot(root, include_media=full, activity=activity, phase="recheck-source", expected=inv,multithreading=multithreading) == inv, "source changed during inspection")
         return {"status":"planned" if destination else "inspected",
                 "source_sha256":inv.sha256,"full_source_inventory":full,
                 "files":len(inv.files),"bytes":sum(e.length for e in inv.files),
                 "namespace":namespace,"dispositions":dict(counts),"incomplete_reasons":dict(reasons),
                 "incomplete_records":sum(v for k,v in counts.items() if k not in {"interpreted","blank"}),
+                "source_profile":reader.profile,
                 "conversation_ids":sorted(set(chats)),
                 "interpretation_complete_before_media":counts.keys() <= {"interpreted","blank"}}
 
 
-def _archive_chats(path, *, expected=None, labels=False, progress=lambda _: None):
+def _archive_chats(path, *, expected=None, labels=False, progress=lambda _: None,multithreading=True,activity=None):
     progress("verify-archive-input")
     with open_archive(path) as root, root.lock_file("LOCK"):
         pointer = _pointer(root)
         require(pointer is not None, "no published generation")
         require(expected is None or pointer["manifest_sha256"] == expected, "archive changed")
         generation = root.path/"generations"/pointer["generation"]
-        result = verify_projection_input(generation,expected_sha256=pointer["manifest_sha256"])
+        result = verify_projection_input(generation,expected_sha256=pointer["manifest_sha256"],multithreading=multithreading,activity=activity)
         if result.status == "unsupported":
             from .manifest import UnsupportedArchive
             raise UnsupportedArchive("unsupported archive contract")
@@ -178,6 +179,8 @@ def build_arg_parser():
         p=commands.add_parser(name,help=description,description=description)
         p.add_argument("--no-interactive",action="store_true",help="All commands are noninteractive")
         p.add_argument("--progress",action="store_true",help="Emit non-sensitive phase progress to stderr")
+        p.add_argument("--multithreading",action=argparse.BooleanOptionalAction,default=True,
+                       help="Parallel independent file hashing, copying and verification (default on; --no-multithreading for serial I/O)")
         p.add_argument("-troubleshoot","--troubleshoot",action="store_true",help="Emit fixed, non-sensitive diagnostic categories to stderr")
         return p
     def source(p):
@@ -245,6 +248,7 @@ def main(argv=None):
     progress=_progress(args.progress)
     activity=_activity(args.progress)
     build_summary={}
+    io_options={"multithreading":args.multithreading,"activity":activity}
     def diagnostic(code):
         if args.troubleshoot:
             print("Diagnostic: "+code,file=sys.stderr,flush=True)
@@ -262,7 +266,7 @@ def main(argv=None):
             _print({"status":"preflight-passed"})
             return 0
         if args.command in {"inspect","plan"}:
-            report=_source_report(args.input,getattr(args,"output",None),full=args.command=="plan",progress=progress,activity=activity)
+            report=_source_report(args.input,getattr(args,"output",None),full=args.command=="plan",progress=progress,**io_options)
             _print(report)
             if not report["interpretation_complete_before_media"]:
                 diagnostic("incomplete")
@@ -270,13 +274,13 @@ def main(argv=None):
         if args.command=="build":
             generation,result=build_archive(args.input,args.output,best_effort=args.best_effort,
                                             expected_source_sha256=args.expect_source_sha256, reuse_verified=args.reuse_verified,
-                                            fault=progress,activity=activity,summary=build_summary)
+                                            fault=progress,summary=build_summary,**io_options)
             _print({"generation":generation,"status":result.status,"manifest_sha256":result.manifest_sha256,**build_summary})
             if result.status=="valid-incomplete":
                 diagnostic("incomplete")
             return EXIT[result.status]
         if args.command=="list":
-            result,chats,reasons=_archive_chats(args.input,expected=args.expect_manifest_sha256,labels=args.labels,progress=progress)
+            result,chats,reasons=_archive_chats(args.input,expected=args.expect_manifest_sha256,labels=args.labels,progress=progress,**io_options)
             _print({"status":result.status,"manifest_sha256":result.manifest_sha256,
                     "verification_coverage":result.coverage,"conversations":chats,
                     "dispositions":result.manifest["dispositions"],"incomplete_reasons":reasons,
@@ -291,7 +295,7 @@ def main(argv=None):
             if args.original_source is not None:
                 with SecureRoot(args.original_source) as original:
                     preflight_destination(original,args.output)
-            result,chats,_=_archive_chats(args.input,expected=args.expect_manifest_sha256,progress=progress)
+            result,chats,_=_archive_chats(args.input,expected=args.expect_manifest_sha256,progress=progress,**io_options)
             if args.chat_stdin:
                 require(not sys.stdin.isatty(), "redirected JSON selection required")
                 selected=json.loads(sys.stdin.read())
@@ -306,19 +310,19 @@ def main(argv=None):
             formats=("html","jsonl") if args.format=="both" else (args.format,)
             return _status(export_bundle(args.input,args.output,policy,formats=formats,
                                          expected_manifest_sha256=result.manifest_sha256, fault=progress,
-                                         original_source=args.original_source, detached_source=args.detached_source),diagnostic)
+                                         original_source=args.original_source, detached_source=args.detached_source,**io_options),diagnostic)
         if args.command=="verify":
             progress("check-integrity")
             with SecureRoot(args.input) as root:
                 private="FORMAT" in root.listdir()
             verify=verify_current if private else verify_derivative
-            return _status(verify(args.input,expected_sha256=args.expect_manifest_sha256),diagnostic)
+            return _status(verify(args.input,expected_sha256=args.expect_manifest_sha256,**io_options),diagnostic)
         if args.command=="recover":
             progress("inspect-recovery")
             if args.quarantine_generation:
                 if not args.expect_current_manifest_sha256 or args.expect_manifest_sha256 or args.best_effort:
                     parser.error("quarantine requires --expect-current-manifest-sha256 only")
-                _print(quarantine_generation(args.input,args.quarantine_generation,args.expect_current_manifest_sha256))
+                _print(quarantine_generation(args.input,args.quarantine_generation,args.expect_current_manifest_sha256,**io_options))
                 return 0
             if args.expect_current_manifest_sha256:
                 parser.error("a current digest requires --quarantine-generation")
@@ -326,10 +330,10 @@ def main(argv=None):
                 if not args.expect_manifest_sha256:
                     parser.error("--generation requires --expect-manifest-sha256")
                 return _status(promote_generation(args.input,args.generation,
-                               args.expect_manifest_sha256,best_effort=args.best_effort),diagnostic)
+                               args.expect_manifest_sha256,best_effort=args.best_effort,**io_options),diagnostic)
             if args.expect_manifest_sha256:
                 parser.error("an expected recovery digest requires --generation")
-            _print({"candidates":inspect_recovery(args.input)})
+            _print({"candidates":inspect_recovery(args.input,**io_options)})
             return 0
     except (IncompleteArchive,IncompleteProjection):
         diagnostic("incomplete")
