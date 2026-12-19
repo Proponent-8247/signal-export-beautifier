@@ -1,4 +1,4 @@
-name: Installed builder offline and filesystem acceptance
+name: Attachment gallery and launcher preflight
 on:
   push:
     branches: [verify/dev6-browser-coverage]
@@ -20,34 +20,38 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git worktree add --detach candidate 082e92b10a5a63a77a660f140e4ab952a5e45e95
-          test "$(git -C candidate rev-parse HEAD)" = "082e92b10a5a63a77a660f140e4ab952a5e45e95"
+          git worktree add --detach candidate a49d1334568f3ea2ab92ccf2f35561221c25c0c3
+          test "$(git -C candidate rev-parse HEAD)" = "a49d1334568f3ea2ab92ccf2f35561221c25c0c3"
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.12'
-      - name: Initialize hash-locked optional environment
+      - name: Install hash-locked build and browser tooling
         shell: bash
         run: |
           set -euo pipefail
           cd candidate
-          python init_env.py --env-dir "$RUNNER_TEMP/seb-tui"
-      - name: Run unprivileged application in disconnected network namespace with bounded test filesystem
+          python -m pip install --require-hashes --only-binary=:all: -r requirements-build.lock -r requirements-browser.lock
+          python -m playwright install --with-deps chromium firefox
+      - name: Run browser regressions against exact candidate
         shell: bash
         run: |
           set -euo pipefail
-          root="$(mktemp -d "$RUNNER_TEMP/seb-environment-XXXXXX")"
-          capped="$root/capped"
-          mkdir -m 700 "$capped"
-          cleanup() {
-            if mountpoint -q "$capped"; then sudo umount "$capped"; fi
-            rmdir "$capped" "$root"
-          }
-          trap cleanup EXIT
-          sudo mount -t tmpfs -o "size=32M,mode=0700,uid=$(id -u),gid=$(id -g),nosuid,nodev,noexec" tmpfs "$capped"
-          host_net="$(readlink /proc/self/ns/net)"
-          python="$RUNNER_TEMP/seb-tui/bin/python"
-          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env \
-            "PYTHONUTF8=1" \
-            "$python" -I "$GITHUB_WORKSPACE/tests/supplemental/test_environment_acceptance.py" "$capped" "$host_net"
-          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env "PYTHONUTF8=1" \
-            "$python" -I -m unittest discover -s "$GITHUB_WORKSPACE/candidate/tests/tui" -v
+          cd candidate
+          for engine in chromium firefox; do
+            PYTHONPATH=src SEB_BROWSER="$engine" python -m unittest discover -s tests/browser -v
+          done
+      - name: Run core and reproducible packaging checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd candidate
+          PYTHONPATH=src python -m unittest discover -s tests/canonical -v
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" PYTHONPATH=src python tests/packaging/build_verify.py
+      - name: Test launcher, initialized TUI and disconnected repeat launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd candidate
+          python tests/packaging/launcher_smoke.py "$RUNNER_TEMP/seb tui"
+          "$RUNNER_TEMP/seb tui/bin/python" -I -m unittest discover -s tests/tui -v
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env PATH="$PATH" sh start.sh --env-dir "$RUNNER_TEMP/seb tui" --check
