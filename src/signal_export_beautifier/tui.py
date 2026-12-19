@@ -9,6 +9,8 @@ from pathlib import Path
 import sys
 import unicodedata
 
+from .pathrules import portable_component
+from .securefs import SecureRoot
 from .version import APP_VERSION
 
 PHASES={
@@ -19,16 +21,57 @@ PHASES={
 }
 
 
-def _local_label(value):
+def _local_label(value, limit=120):
     # Presentation only; preserve original label bytes in the private archive.
     return "".join(c if c.isprintable() and unicodedata.category(c)!="Cf" else " "
-                   for c in str(value))[:120]
+                   for c in str(value))[:limit]
 
 
 def _path(value):
     if not value.strip():
         raise ValueError("Enter the required path.")
     return str(Path(value).expanduser().absolute())
+
+
+def _picker_roots():
+    if os.name != "nt":
+        return [Path("/")]
+    import ctypes
+    drive_type = ctypes.WinDLL("kernel32").GetDriveTypeW
+    drive_type.argtypes = [ctypes.c_wchar_p]
+    drive_type.restype = ctypes.c_uint
+    return [Path(letter + ":\\") for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            if drive_type(letter + ":\\") in (2, 3)]
+
+
+def _picker_directory(path, source):
+    """List one local directory through the existing read-only capability."""
+    entries = []
+    with SecureRoot(path) as root:
+        names = root.listdir()
+        for name in names:
+            child = path / name
+            try:
+                # Acquire each folder as a new root so local mount points work.
+                with SecureRoot(child):
+                    entries.append(("folder", child))
+            except OSError:
+                if source and name in {"metadata.json", "main.jsonl"}:
+                    try:
+                        if root.entry_type(name) == "file":
+                            entries.append(("source file", child))
+                    except OSError:
+                        pass
+        root.verify_root()
+    return sorted(entries, key=lambda item: (item[0], item[1].name.casefold()))
+
+
+def _picker_new_path(parent, name):
+    portable_component(name)
+    with SecureRoot(parent) as root:
+        if name.casefold() in {entry.casefold() for entry in root.listdir()}:
+            raise ValueError("That name already exists. Choose another name or browse the existing folder.")
+    return parent / name
 
 
 async def run_cli(args, progress, selection=None):
@@ -69,8 +112,148 @@ def create_app():
     # Keep the CLI and all core imports usable without the optional packages.
     from rich.text import Text
     from textual.app import App, ComposeResult
-    from textual.containers import Horizontal, VerticalScroll
-    from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Select, SelectionList, Static
+    from textual.containers import Horizontal, Vertical, VerticalScroll
+    from textual.screen import ModalScreen
+    from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, OptionList, Select, SelectionList, Static
+    from textual.widgets.option_list import Option
+
+    class PathPicker(ModalScreen):
+        BINDINGS = [("escape", "cancel", "Cancel")]
+        CSS = """
+        PathPicker { align: center middle; }
+        #picker-dialog { width: 94%; height: 92%; padding: 0 1;
+                         border: solid $accent; background: $surface; }
+        #picker-location { height: auto; }
+        #picker-entries { height: 1fr; }
+        #picker-error { height: auto; min-height: 1; color: $warning; }
+        .picker-buttons { height: auto; }
+        .picker-buttons Button { width: 1fr; min-width: 0; margin: 0 1 0 0; }
+        """
+        def __init__(self, initial, source):
+            super().__init__()
+            self.initial = initial
+            self.source = source
+            self.current = None
+            self.choices = {}
+            self.revision = 0
+
+        def compose(self) -> ComposeResult:
+            with Vertical(id="picker-dialog"):
+                yield Label("Choose original export" if self.source else "Choose archive or output folder")
+                yield Static("", id="picker-location", markup=False)
+                with Horizontal(classes="picker-buttons"):
+                    yield Button("Up", id="picker-up")
+                    yield Button("Home", id="picker-home")
+                    yield Button("Drives" if os.name == "nt" else "Root", id="picker-roots")
+                yield OptionList(id="picker-entries")
+                if self.source:
+                    yield Label("Open a folder or choose metadata.json / main.jsonl.")
+                else:
+                    yield Input(placeholder="New folder name (optional)", id="picker-name")
+                yield Static("", id="picker-error", markup=False)
+                with Horizontal(classes="picker-buttons"):
+                    yield Button("Use folder", id="picker-use", variant="primary")
+                    if not self.source:
+                        yield Button("Use new name", id="picker-new")
+                    yield Button("Cancel", id="picker-cancel")
+
+        def show_error(self, message):
+            self.query_one("#picker-error", Static).update(message)
+
+        def show_entries(self, path, entries):
+            self.current = path
+            self.revision += 1
+            self.choices = {f"{self.revision}-{i}": entry for i, entry in enumerate(entries)}
+            options = self.query_one("#picker-entries", OptionList)
+            options.clear_options()
+            options.add_options([
+                Option(Text(kind + ": " + _local_label(child.name or child.anchor, None)), id=key)
+                for key, (kind, child) in self.choices.items()
+            ])
+            self.query_one("#picker-location", Static).update(
+                Text(_local_label(path, None) if path is not None else "Local drives"))
+            self.query_one("#picker-up", Button).disabled = path is None
+            self.query_one("#picker-use", Button).disabled = path is None
+            if not self.source:
+                self.query_one("#picker-new", Button).disabled = path is None
+            options.focus()
+
+        async def open_folder(self, path):
+            self.show_error("Reading folder names ...")
+            try:
+                entries = await asyncio.to_thread(_picker_directory, path, self.source)
+            except (OSError, ValueError, UnicodeError):
+                self.show_error("Cannot browse this folder safely. Choose another local folder.")
+                return False
+            self.show_entries(path, entries)
+            self.show_error("")
+            return True
+
+        async def open_roots(self):
+            roots = await asyncio.to_thread(_picker_roots)
+            if os.name != "nt":
+                await self.open_folder(roots[0])
+            else:
+                self.show_entries(None, [("drive", root) for root in roots])
+                self.show_error("Choose a local drive." if roots else "No supported local drives.")
+
+        async def on_mount(self):
+            try:
+                if self.initial.strip():
+                    path = Path(_path(self.initial))
+                    if await self.open_folder(path):
+                        return
+                    if path != path.parent and await self.open_folder(path.parent):
+                        if not self.source:
+                            self.query_one("#picker-name", Input).value = path.name
+                        return
+                if await self.open_folder(Path.home()):
+                    return
+            except (OSError, ValueError, RuntimeError):
+                pass
+            await self.open_roots()
+
+        def action_cancel(self):
+            self.dismiss(None)
+
+        async def on_option_list_option_selected(self, event: OptionList.OptionSelected):
+            event.stop()
+            entry = self.choices.get(event.option_id)
+            if entry is None:
+                return
+            kind, path = entry
+            if kind == "source file":
+                self.dismiss(str(path.parent))
+            else:
+                await self.open_folder(path)
+
+        async def on_button_pressed(self, event: Button.Pressed):
+            event.stop()
+            action = event.button.id
+            if action == "picker-cancel":
+                self.action_cancel()
+            elif action == "picker-home":
+                try:
+                    await self.open_folder(Path.home())
+                except (OSError, RuntimeError):
+                    self.show_error("Home folder is unavailable.")
+            elif action == "picker-roots":
+                await self.open_roots()
+            elif action == "picker-up" and self.current is not None:
+                if self.current == self.current.parent:
+                    await self.open_roots()
+                else:
+                    await self.open_folder(self.current.parent)
+            elif action == "picker-use" and self.current is not None:
+                self.dismiss(str(self.current))
+            elif action == "picker-new" and self.current is not None and not self.source:
+                try:
+                    path = await asyncio.to_thread(
+                        _picker_new_path, self.current, self.query_one("#picker-name", Input).value)
+                except (OSError, ValueError, UnicodeError):
+                    self.show_error("Enter a valid, unused single folder name.")
+                else:
+                    self.dismiss(str(path))
 
     class Builder(App):
         TITLE="Signal Export Beautifier"
@@ -82,6 +265,9 @@ def create_app():
         #form { height: 1fr; padding: 0 1; }
         .buttons { height: auto; layout: horizontal; }
         Button { margin-right: 1; min-width: 14; }
+        .path-row { height: auto; }
+        .path-row Input { width: 1fr; }
+        .path-row Button { width: 12; min-width: 0; margin: 0 0 0 1; }
         #chats { height: 9; border: solid $accent; }
         #status { height: auto; min-height: 3; padding: 0 1; border-top: solid $accent; }
         """
@@ -98,9 +284,13 @@ def create_app():
             yield Header()
             with VerticalScroll(id="form"):
                 yield Label("1. Original export (required for build; keep filled when available)")
-                yield Input(placeholder="Existing original export directory",id="source")
+                with Horizontal(classes="path-row"):
+                    yield Input(placeholder="Existing original export directory",id="source")
+                    yield Button("Browse",id="browse-source")
                 yield Label("Private archive (never share)")
-                yield Input(placeholder="Private archive directory",id="archive")
+                with Horizontal(classes="path-row"):
+                    yield Input(placeholder="Private archive directory",id="archive")
+                    yield Button("Browse",id="browse-archive")
                 yield Checkbox("Allow explicitly incomplete best-effort output",id="best")
                 with Horizontal(classes="buttons"):
                     yield Button("Plan (read-only)",id="plan")
@@ -112,7 +302,9 @@ def create_app():
                     yield Button("Select all",id="all")
                     yield Button("Clear selection",id="none")
                 yield Label("3. New derivative destination (not the original or private archive)")
-                yield Input(placeholder="New output directory",id="view")
+                with Horizontal(classes="path-row"):
+                    yield Input(placeholder="New output directory",id="view")
+                    yield Button("Browse",id="browse-view")
                 yield Checkbox("Original source unavailable or unknown (detached archive)",id="detached")
                 yield Checkbox("Include verified media (may identify people)",id="media")
                 yield Checkbox("Show owner label",id="owner")
@@ -148,6 +340,19 @@ def create_app():
             if self.busy:
                 return
             action=event.button.id
+            if action in {"browse-source","browse-archive","browse-view"}:
+                name=action.removeprefix("browse-")
+                field=self.query_one("#"+name,Input)
+                def selected(path):
+                    if path is not None:
+                        field.value=path
+                initial=field.value
+                if not initial.strip() and name!="source":
+                    source=self.query_one("#source",Input).value
+                    if source.strip():
+                        initial=str(Path(_path(source)).parent)
+                self.push_screen(PathPicker(initial,name=="source"),selected)
+                return
             chats=self.query_one("#chats",SelectionList)
             if action=="all":
                 chats.select_all()

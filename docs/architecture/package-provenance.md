@@ -22,4 +22,6 @@ The release-candidate suite also exercises the supported launcher interpreter pr
 
 Responsive browser acceptance retains the 320-pixel viewport width check with all history navigation controls present.
 
+The optional builder includes a read-only local file/folder picker for all path fields. The picker uses the existing verified root capability to list names; new output leaves are selected without creating directories. Installed headless builder tests exercise browsing, cancel, unsafe/existing new-name rejection, explicit Plan/Build/Export, and re-selection for verification. Manual terminal clipboard behavior remains environment-dependent.
+
 The package and launcher accept CPython 3.11 or newer on Linux and Windows. Canonical and installed package qualification covers 3.11–3.15, with the launcher asserting the actual initialized interpreter matches the CI matrix version; versions beyond the tested matrix are not certified. Browser-test wheels remain isolated on their separately locked test interpreter.

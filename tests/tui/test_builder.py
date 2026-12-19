@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from textual.widgets import Button, Checkbox, Input, Select, SelectionList, Static
+from textual.widgets import Button, Checkbox, Input, OptionList, Select, SelectionList, Static
 
 from signal_export_beautifier.tui import create_app, _local_label
 from signal_export_beautifier.generation import build_archive, verify_current
@@ -44,12 +44,85 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             app.query_one("#"+name,Input).value=str(path)
 
     async def press(self,app,pilot,name):
-        app.query_one("#"+name,Button).focus()
+        app.screen.query_one("#"+name,Button).focus()
         await pilot.press("enter")
         await pilot.pause()
         await asyncio.wait_for(app.workers.wait_for_complete(),timeout=60)
         # Textual Button ignores keyboard presses during its 0.2s active effect.
         await pilot.pause(0.25)
+
+    async def open_picker(self, app, pilot, field):
+        app.query_one("#browse-"+field, Button).focus()
+        await pilot.press("enter")
+        for _ in range(100):
+            await pilot.pause(0.05)
+            if getattr(app.screen, "current", None) is not None:
+                return app.screen
+        self.fail("Picker did not open a local folder")
+
+    async def pick_entry(self, app, pilot, path):
+        screen=app.screen
+        options=screen.query_one("#picker-entries", OptionList)
+        index=next(i for i, (_, child) in enumerate(screen.choices.values()) if child==path)
+        options.highlighted=index
+        options.focus()
+        await pilot.press("enter")
+        for _ in range(100):
+            await pilot.pause(0.05)
+            if app.screen is not screen or screen.current==path:
+                return
+        self.fail("Picker entry was not selected")
+
+    async def test_picker_end_to_end_without_clipboard(self):
+        fixture(self.source)
+        app=create_app()
+        async with app.run_test(size=(110,45)) as pilot:
+            app.query_one("#source", Input).value=str(self.base)
+            await self.open_picker(app,pilot,"source")
+            await self.pick_entry(app,pilot,self.source)
+            await self.pick_entry(app,pilot,self.source/"main.jsonl")
+            self.assertEqual(app.query_one("#source", Input).value,str(self.source))
+            app.query_one("#archive", Input).value=str(self.base)
+            picker=await self.open_picker(app,pilot,"archive")
+            self.assertNotIn(self.source/"main.jsonl",[p for _,p in picker.choices.values()])
+            name=picker.query_one("#picker-name",Input)
+            name.value="../escape"
+            await self.press(app,pilot,"picker-new")
+            self.assertIs(app.screen,picker)
+            name.value=self.source.name.upper()
+            await self.press(app,pilot,"picker-new")
+            self.assertIs(app.screen,picker)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(app.query_one("#archive",Input).value,str(self.base))
+            picker=await self.open_picker(app,pilot,"archive")
+            picker.query_one("#picker-name",Input).value=self.archive.name
+            await self.press(app,pilot,"picker-new")
+            self.assertEqual(app.query_one("#archive",Input).value,str(self.archive))
+            # Empty view starts at the original source's parent.
+            picker=await self.open_picker(app,pilot,"view")
+            self.assertEqual(picker.current,self.base)
+            picker.query_one("#picker-name",Input).value=self.view.name
+            await self.press(app,pilot,"picker-new")
+            self.assertEqual(app.query_one("#view",Input).value,str(self.view))
+            self.assertFalse(self.archive.exists())
+            self.assertFalse(self.view.exists())
+            await self.press(app,pilot,"build")
+            self.assertFalse(self.archive.exists())
+            await self.press(app,pilot,"plan")
+            self.assertIsNotNone(app.plan)
+            await self.press(app,pilot,"build")
+            self.assertEqual(verify_current(self.archive).status,"valid-complete")
+            await self.press(app,pilot,"list")
+            await self.press(app,pilot,"all")
+            await self.press(app,pilot,"export")
+            self.assertEqual(verify_derivative(self.view).status,"valid-complete")
+            # Reopen an existing output using the folder choice and verify.
+            picker=await self.open_picker(app,pilot,"view")
+            self.assertEqual(picker.current,self.view)
+            await self.press(app,pilot,"picker-use")
+            await self.press(app,pilot,"verify-view")
+            self.assertIn("Verified: verify-view",app.status_message)
 
     async def test_guided_scope_and_digest_pins(self):
         fixture(self.source)
