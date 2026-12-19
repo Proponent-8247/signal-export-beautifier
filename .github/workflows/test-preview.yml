@@ -1,4 +1,4 @@
-name: Draft dev39 testing archive
+name: Draft dev40 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: fe44a9802f3fa145e965ad46ed3f5dd34abf8c07
-      TAG: v1.0.0.dev39-test
-      ROOT: signal-export-beautifier-1.0.0.dev39
+      CANDIDATE: a668b1dd4c2229081a8487498dc7bb6465bb09a0
+      TAG: v1.0.0.dev40-test
+      ROOT: signal-export-beautifier-1.0.0.dev40
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: fe44a9802f3fa145e965ad46ed3f5dd34abf8c07
+          ref: a668b1dd4c2229081a8487498dc7bb6465bb09a0
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev39 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes eight default I/O workers and validated -mt/--workers 1-256 overrides through launcher, TUI and CLI, serial-mode toggle, bounded queues and resource-exhaustion guidance. Also includes dev37 narrow incomplete recovery of a known v1 stream when the local metadata version key is absent; explicit best effort required. Exact candidate CI and independent acceptance pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
+            --draft --prerelease --title "v1.0.0.dev40 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes role-specific directory selection, new-output overlap preflight, explicit verification roles, large conversation selector with apply/cancel, literal Unicode titles and labels from uniquely resolved typed profiles, and optional missing delivery-status timestamp handling. Existing data and permissions unchanged. Eight default I/O workers and numeric overrides retained. Exact candidate CI and independent acceptance pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
