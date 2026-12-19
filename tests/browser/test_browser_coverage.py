@@ -107,8 +107,9 @@ class CoverageTests(unittest.TestCase):
         expect(page.locator("#conversation option")).to_have_count(3)
         page.locator("#conversation").select_option(label="Synthetic Alpha (170)")
         page.locator("#conversation").focus()
-        page.keyboard.press("Tab")
-        expect(page.locator("#query")).to_be_focused()
+        for target in ("show-messages","show-attachments","zone","query"):
+            page.keyboard.press("Tab")
+            expect(page.locator("#"+target)).to_be_focused()
         page.keyboard.type("shared needle")
         page.keyboard.press("Enter")
         expect(page.locator("#results")).to_contain_text("169 matching messages")
