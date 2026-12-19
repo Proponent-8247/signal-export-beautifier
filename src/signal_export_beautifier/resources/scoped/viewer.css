@@ -18,3 +18,5 @@
 @media(max-width:700px){.settings{margin-left:0;gap:.4rem}#conversation-list{max-height:32vh}.chat-pages{margin:.35rem 0}.message{max-width:100%;min-width:0}.app-header{padding:.6rem}.chat-header{margin-top:.5rem}input[type=search]{min-width:0}}
 
 .manual-media .auto-media{display:none}
+
+.message .auto-media{height:180px}.message .auto-media[data-tag=audio]{height:3rem}.auto-media img,.auto-media video{max-height:100%}

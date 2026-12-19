@@ -147,10 +147,51 @@ def _reject_source_ancestors(parent):
     parent.verify_root()
 
 
+def output_folder_role(root):
+    # Markers classify a location conservatively; they do not establish integrity.
+    names=set(root.browse_names())
+    if {"metadata.json","main.jsonl"}<=names:
+        return "source"
+    if {"FORMAT","LOCK","generations"}<=names:
+        return "archive"
+    if "manifest.json" in names and ("export.html" in names or {"view.json","messages.jsonl"}<=names):
+        return "derivative"
+    return "ordinary"
+
+
+def _reject_output_ancestors(parent):
+    _reject_source_ancestors(parent)
+    for path in (parent.path,*parent.path.parents):
+        with SecureRoot(path) as root:
+            if output_folder_role(root) in {"archive","derivative"}:
+                raise ValueError("destination is inside a recognizable archive or derivative")
+    parent.verify_root()
+
+
+def resolve_output_destination(source,destination):
+    """Existing folders are parents; existing viewers receive a new sibling."""
+    destination=Path(destination)
+    try:
+        existing=SecureRoot(destination)
+    except FileNotFoundError:
+        preflight_new_destination(source,destination)
+        return destination
+    with existing:
+        role=output_folder_role(existing)
+        if role in {"source","archive"}:
+            raise ValueError("source and destination overlap")
+        parent=destination.parent if role=="derivative" else destination
+        # An existing viewer must never gain extra unmanifested files.
+        candidate=parent/("signal-view-"+uuid4().hex)
+        preflight_new_destination(source,candidate)
+        existing.verify_root()
+        return candidate
+
+
 def preflight_new_destination(source, destination):
     preflight_destination(source,destination)
     with SecureRoot(destination.parent) as parent:
-        _reject_source_ancestors(parent)
+        _reject_output_ancestors(parent)
         _check_destination_parent(parent)
         if destination.name.casefold() in {name.casefold() for name in parent.listdir()}:
             raise FileExistsError("derivative destination exists")
@@ -214,7 +255,7 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                                     long_text_loader=load_long_text)
             fault("projection-planned")
             with SecureRoot(destination.parent) as parent:
-                _reject_source_ancestors(parent)
+                _reject_output_ancestors(parent)
                 require(root.root.identity not in parent.ancestors, "derivative overlaps source archive")
                 if original is not None:
                     original.verify_root()
@@ -239,6 +280,6 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                 fault("derivative-verified")
                 if original is not None:
                     preflight_destination(original,destination)
-                _reject_source_ancestors(parent)
+                _reject_output_ancestors(parent)
                 publish_directory(parent, name, destination.name, identity)
                 return checked

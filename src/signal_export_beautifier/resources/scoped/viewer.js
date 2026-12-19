@@ -41,6 +41,8 @@
   const chatPageSize=100;
   const initials=title=>title.trim().split(/\s+/u).slice(0,2).map(word=>Array.from(word)[0]||"").join("").toUpperCase()||"?";
   function updateSidebar() {
+    const focused=sidebar.contains(document.activeElement)?document.activeElement.dataset.conversation:null;
+    const scroll=sidebar.scrollTop;
     const chosen=el("conversation").value, search=el("conversation-search").value.trim().toLocaleLowerCase();
     const chats=[{id:"",title:"All conversations",message_count:view.header.message_count},
       ...view.conversations].filter(c=>!search||c.title.toLocaleLowerCase().includes(search));
@@ -63,6 +65,8 @@
     }
     if(!chats.length)fragment.append(text("p","No conversations match."));
     sidebar.replaceChildren(fragment);
+    sidebar.scrollTop=scroll;
+    if(focused!==null)[...sidebar.querySelectorAll(".chat-row")].find(row=>row.dataset.conversation===focused)?.focus({preventScroll:true});
     el("chat-previous").disabled=chatPage===0;el("chat-next").disabled=chatPage+1>=pages;
     el("chat-count").textContent=(chatPage+1)+" / "+pages;
     const current=conversationRecords.get(chosen);

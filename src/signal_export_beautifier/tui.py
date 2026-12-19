@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from .acquisition import DEFAULT_WORKERS, parse_workers, worker_count
 from .canonical import SourceChangedError
-from .derivative import _reject_source_ancestors, preflight_new_destination
+from .derivative import _reject_source_ancestors, resolve_output_destination
 from .diagnostics import FAILURES, PHASES, failure_code, parse_activity, activity_description, result_lines
 from .pathrules import portable_component
 from .private_workspace import PrivateDirectory, SessionArchive
@@ -97,19 +97,20 @@ def _picker_existing_folder(path,role):
         return None
     if role=="archive" and (not names or archive and not original and not derivative):
         return None
-    if role=="view" and derivative and not original and not archive:
+    if role=="view" and not original and not archive:
         return None
     if role=="view":
-        return "Existing folders cannot be new output. Go Up and choose Use new name; existing finished viewers are for Verify only."
+        return "Choose an output folder, not the original Signal export or private archive."
     if role=="archive":
         return "Choose a new or empty private archive folder, or an initialized archive. Not the original or finished output."
     return "Choose the original Signal export containing metadata.json and main.jsonl."
 
 
 def _prepare_workspace(source,view):
-    with SecureRoot(source) as original, SecureRoot(view.parent) as parent:
-        preflight_new_destination(original,view)
-        return SessionArchive.create(parent,original)
+    with SecureRoot(source) as original:
+        destination=resolve_output_destination(original,view)
+        with SecureRoot(destination.parent) as parent:
+            return SessionArchive.create(parent,original)
 
 
 async def run_cli(args, progress, selection=None):
@@ -255,13 +256,13 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                     yield Static("Use folder or choose metadata.json / main.jsonl to select its parent. Cancel leaves the path unchanged.", classes="picker-note", markup=False)
                 else:
                     yield Input(placeholder="New folder name (optional)", id="picker-name")
-                    yield Static("Use new name: choose a nonexistent child folder. Use for verify: select an existing finished viewer only." if self.role=="view" else
+                    yield Static("Use folder: export into a new child, or select an existing viewer to verify or create a sibling version. Use new name: choose an exact new path." if self.role=="view" else
                                  "Use folder: select an empty or initialized private archive. Use new name: choose a new child path. No writes yet.",
                                  classes="picker-note", markup=False)
                 yield ProgressBar(total=None,show_percentage=False,show_eta=False,id="picker-progress")
                 yield Static("", id="picker-error", markup=False)
                 with Horizontal(classes="picker-buttons"):
-                    yield Button("Use for verify" if self.role=="view" else "Use folder", id="picker-use", variant="primary")
+                    yield Button("Use folder", id="picker-use", variant="primary")
                     if not self.source:
                         yield Button("Use new name", id="picker-new")
                     yield Button("Cancel", id="picker-cancel")
@@ -578,7 +579,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                         yield Button("Verify archive",id="verify-archive")
                         yield Button("Inspect recovery",id="recover")
                 yield Label("Finished HTML/JSONL output - separate directory")
-                yield Static("For a new export, browse to its parent and Use new name. Existing finished viewers are for Verify only. Do not put this output in the original or private archive.",classes="note",markup=False)
+                yield Static("Choose an existing folder to create a new export inside it, or a new exact path. Existing finished viewers get a new sibling version; Verify uses the selected viewer. Original and archive folders are refused.",classes="note",markup=False)
                 with Horizontal(classes="path-row"):
                     yield Input(placeholder="New finished viewer folder (not private archive)",id="view")
                     yield Button("Browse",id="browse-view")
@@ -1048,8 +1049,11 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                 if action=="inspect":
                     self.status("Inspection complete; see Results for counts and reasons. No media hashed.")
                 elif action in {"preflight","preflight-view"}:
-                    self.status("New finished-output path passed; no files written." if action=="preflight-view" else
-                                "Working destination preflight passed; no files written.")
+                    if result.get("output_adjusted"):
+                        self.status("Output folder accepted. Export will choose a new child or sibling; no files written.")
+                    else:
+                        self.status("New finished-output path passed; no files written." if action=="preflight-view" else
+                                    "Working destination preflight passed; no files written.")
                 elif action=="plan":
                     self.plan=(*state,result["source_sha256"],code==3)
                     self.status(f'Plan ready: {result["files"]} files, {result["bytes"]} bytes. '
@@ -1062,12 +1066,17 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                     self.status(f"Recovery inspection: {len(candidates)} candidates, {invalid} invalid. No changes made.")
                 else:
                     if action=="export":
-                        self.last_export=(state,result["manifest_sha256"])
+                        published=result["output_path"]
+                        self.last_export=(published,result["manifest_sha256"])
                         if self.workflow=="quick":
                             removed=await self.cleanup_quick()
-                            self.status(("INCOMPLETE: " if code==3 else "Verified: ")+"export. "+
+                            self.query_one("#view",Input).value=published
+                            self.status(("INCOMPLETE: " if code==3 else "Verified: ")+"export. Actual output path shown above. "+
                                         ("Working copy removed." if removed else "Cleanup failed; private files remain at the displayed location."))
                             return
+                        self.query_one("#view",Input).value=published
+                        self.status(("INCOMPLETE: " if code==3 else "Verified: ")+"export. Actual output path shown above.")
+                        return
                     if action=="build":
                         self.built_sources[state[1]]=state[0]
                         self.plan=None

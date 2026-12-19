@@ -10,7 +10,7 @@ from time import monotonic
 
 from .acquisition import snapshot, DEFAULT_WORKERS, parse_workers, worker_count
 from .canonical import CanonicalReader, canonical_json
-from .derivative import export_bundle, preflight_new_destination
+from .derivative import export_bundle, resolve_output_destination
 from .diagnostics import failure_code
 from .generation import (IncompleteArchive, build_archive, inspect_recovery, open_archive,
                          promote_generation, quarantine_generation, verify_current, _pointer, preflight_archive_destination)
@@ -64,7 +64,7 @@ def _activity(enabled):
     return report
 
 
-def _status(result, diagnostic=lambda _: None):
+def _status(result, diagnostic=lambda _: None, **fields):
     if result.status == "invalid":
         diagnostic("verification-failed")
     elif result.status == "unsupported":
@@ -72,7 +72,7 @@ def _status(result, diagnostic=lambda _: None):
     elif result.status == "valid-incomplete":
         diagnostic("incomplete")
     _print({"status": result.status, "reason": result.reason,
-            "manifest_sha256": result.manifest_sha256})
+            "manifest_sha256": result.manifest_sha256, **fields})
     return EXIT.get(result.status, 1)
 
 
@@ -268,21 +268,22 @@ def main(argv=None):
                 if args.archive:
                     preflight_archive_destination(root,args.output)
                 else:
-                    preflight_new_destination(root,args.output)
+                    destination=resolve_output_destination(root,args.output)
                     if args.archive_path is not None:
                         preflight_destination(root,args.archive_path)
                         try:
                             archive=SecureRoot(args.archive_path)
                         except FileNotFoundError:
                             # Two nonexistent leaves in the same directory must not alias.
-                            with SecureRoot(args.archive_path.parent) as parent, SecureRoot(args.output.parent) as output_parent:
+                            with SecureRoot(args.archive_path.parent) as parent, SecureRoot(destination.parent) as output_parent:
                                 if (parent.identity==output_parent.identity and
-                                        args.archive_path.name.casefold()==args.output.name.casefold()):
+                                        args.archive_path.name.casefold()==destination.name.casefold()):
                                     raise ValueError("source and destination overlap")
                         else:
                             with archive:
-                                preflight_destination(archive,args.output)
-            _print({"status":"preflight-passed"})
+                                preflight_destination(archive,destination)
+            _print({"status":"preflight-passed",**({} if args.archive else
+                    {"output_path":str(destination),"output_adjusted":destination!=args.output})})
             return 0
         if args.command in {"inspect","plan"}:
             report=_source_report(args.input,getattr(args,"output",None),full=args.command=="plan",progress=progress,**io_options)
@@ -310,10 +311,10 @@ def main(argv=None):
         if args.command=="export":
             progress("preflight-destination")
             with SecureRoot(args.input) as root:
-                preflight_new_destination(root,args.output)
+                destination=resolve_output_destination(root,args.output)
             if args.original_source is not None:
                 with SecureRoot(args.original_source) as original:
-                    preflight_destination(original,args.output)
+                    preflight_destination(original,destination)
             result,chats,_=_archive_chats(args.input,expected=args.expect_manifest_sha256,progress=progress,**io_options)
             if args.chat_stdin:
                 require(not sys.stdin.isatty(), "redirected JSON selection required")
@@ -327,9 +328,10 @@ def main(argv=None):
                                     hide_owner=not args.show_owner,redact_literals=_redactions(args.redact_file),
                                     best_effort=args.best_effort)
             formats=("html","jsonl") if args.format=="both" else (args.format,)
-            return _status(export_bundle(args.input,args.output,policy,formats=formats,
+            return _status(export_bundle(args.input,destination,policy,formats=formats,
                                          expected_manifest_sha256=result.manifest_sha256, fault=progress,
-                                         original_source=args.original_source, detached_source=args.detached_source,**io_options),diagnostic)
+                                         original_source=args.original_source, detached_source=args.detached_source,**io_options),diagnostic,
+                           output_path=str(destination),output_adjusted=destination!=args.output)
         if args.command=="verify":
             progress("check-integrity")
             with SecureRoot(args.input) as root:

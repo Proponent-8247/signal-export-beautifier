@@ -35,3 +35,5 @@ Worker-count qualification covers the eight-worker default, validated 1-256 over
 Directory-role acceptance covers source/archive/view picker selection, explicit verification roles, early new-output preflight, non-overwrite of existing directories, modal selection apply/cancel and literal emoji title sequences. The known-v1 adapter retains absent delivery-status timestamps as missing, with explicit invalid timestamps still incomplete. Terminal emoji glyph rendering remains host/font dependent.
 
 Tests also cover role-specific picker refusal, HTML-only and JSONL-only verification roles, output collision and overlap preflight, preserved selection after failed output, modal cancellation and scoped export, partial typed Unicode names, and optional delivery timestamps with invalid/primary time refusal.
+
+SEB-076–078: Signal-inspired scoped viewer, bounded automatic viewport previews, and existing-folder/sibling output resolution. Retain prior source/archive/derivative bytes and permissions; no destructive replacement or direct adoption of an existing empty root. Exact candidate verification and independent acceptance remain required.

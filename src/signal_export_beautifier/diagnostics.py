@@ -83,6 +83,7 @@ _REASONS = {
     "derivative overlaps source archive": "overlap",
     "derivative overlaps original source": "overlap",
     "destination is inside a recognizable Signal export": "overlap",
+    "destination is inside a recognizable archive or derivative": "overlap",
     "working directory overlaps source": "overlap",
     "required source streams missing": "missing-streams",
     "original source streams required": "missing-streams",
@@ -208,6 +209,8 @@ def result_lines(command,code,result,failure=None):
     status=result.get("status")
     if status in {"planned","inspected","preflight-passed","valid-complete","valid-incomplete","refused-incomplete","invalid","unsupported"}:
         lines[0]+=f" | {status}"
+    if result.get("output_adjusted") is True:
+        lines.append("New child or sibling output selected; existing directory retained.")
     if status=="valid-incomplete":
         lines.append("Verified raw preservation; interpretation incomplete." if command=="build" else
                      "Verified incomplete output; some content is not interpreted.")
