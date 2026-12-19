@@ -165,7 +165,7 @@ class Projection:
 
     def __init__(self, records: Callable[[], Iterable[CanonicalRecord]], policy: ProjectionPolicy,
                  *, source_complete: bool, media: Mapping[str, dict[str, Any]] | None = None,
-                 source_verification: str = "full"):
+                 source_verification: str = "full", long_text_loader=None):
         if source_verification not in {"full", "records-and-selected-media"}:
             raise ValueError("unknown source verification coverage")
         self._factory = records
@@ -173,6 +173,8 @@ class Projection:
                               key=lambda x: (-len(x), x)))) if policy.redact_literals else None)
         self.policy = policy
         self._media = media or {}
+        self._long_text_loader = long_text_loader
+        self._long_text_states = {}
         self._selected = {entity: f"chat-{i+1}" for i, entity in enumerate(sorted(policy.conversation_ids))}
         self._message_ids: dict[str, str] = {}
         self._recipient_ids: dict[str, str] = {}
@@ -299,6 +301,11 @@ class Projection:
                                 self._add_recipient(vote.get("voter_ref"))
                             else:
                                 self._warnings.add("selected-poll-voter-unresolved")
+                    long_ref = self._long_ref(item)
+                    if long_ref is not None:
+                        _,state = self._long_body(item,long_ref)
+                        self._long_text_states[item["entity_id"]] = state
+                        if state != "full-long-text":self._warnings.add("selected-long-text-unavailable")
                     if self.policy.include_media:
                         for ref in _attachment_refs(item):
                             value = self._media.get(ref["entity_id"])
@@ -445,8 +452,8 @@ class Projection:
     def _recipient(self, ref: Any, state: Any) -> str | None:
         return self._recipient_ids.get(ref) if state == "resolved" else None
 
-    def _ranges(self, item, text):
-        if text != item.get("body"):
+    def _ranges(self, item, text, original):
+        if text != original:
             return []
         result = []
         styles = ("NONE", "BOLD", "ITALIC", "SPOILER", "STRIKETHROUGH", "MONOSPACE")
@@ -462,6 +469,17 @@ class Projection:
                 result.append({"start": start, "length": length, "style": style})
         return result
 
+    @staticmethod
+    def _long_ref(item):
+        return next((a for a in _attachment_refs(item) if a["entity_id"]==item["entity_id"]+":long-text:0"),None)
+
+    def _long_body(self,item,ref):
+        value=self._media.get(ref["entity_id"])
+        if _valid_media(value) and self._long_text_loader is not None:
+            body=self._long_text_loader(value)
+            if body is not None:return body,"full-long-text"
+        return item.get("body"),"long-text-unavailable"
+
     def _attachment(self, ref, index):
         result = {"label": f"Attachment {index+1}", "state": "not-requested", "blob": None}
         if self.policy.include_media:
@@ -473,7 +491,13 @@ class Projection:
         return result
 
     def _message(self, item, local_chat, audit=None, revision_path=()):
-        text = self._redact(item.get("body"))
+        original=item.get("body")
+        long_ref=self._long_ref(item)
+        if long_ref is not None:
+            original,state=self._long_body(item,long_ref)
+            if state!=self._long_text_states[item["entity_id"]]:
+                raise ValueError("long-text availability changed during projection")
+        text = self._redact(original)
         variant = item.get("variant")
         result = {
             "id": self._message_ids[item["entity_id"]], "conversation_id": local_chat,
@@ -482,9 +506,10 @@ class Projection:
             "direction": item.get("direction") if item.get("direction") in {
                 "incoming", "outgoing", "directionless"} else None,
             "variant": variant if variant in KNOWN_VARIANTS else "unsupported",
-            "body": text, "body_ranges": self._ranges(item, text),
+            "body": text, "body_ranges": self._ranges(item, text, original),
             "reactions": [], "attachments": [], "revisions": [], "quote": None,
         }
+        if long_ref is not None:result["body_completeness"]=state
         if self.policy.mode == "private-viewer":
             result["received"] = _time(item.get("received"))
             result["server_sent"] = _time(item.get("server_sent"))

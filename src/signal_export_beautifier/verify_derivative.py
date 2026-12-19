@@ -27,7 +27,7 @@ _HEADER = {"schema","policy","mode","complete","conversation_count","message_cou
            "media_included","owner_hidden","literal_redaction","warnings","notices"}
 _MESSAGE = {"id","conversation_id","author_id","sent","direction","variant","body","body_ranges",
             "reactions","attachments","revisions","quote"}
-_OPTIONAL = {"interpretation","received","server_sent","poll","event","delivery","audit"}
+_OPTIONAL = {"interpretation","received","server_sent","poll","event","delivery","audit","body_completeness"}
 _STATES = {"known","missing","invalid","ambiguous"}
 
 
@@ -199,6 +199,12 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, p
                 keys(vote,{"recipient_id","count"})
                 require(vote["recipient_id"] is None or vote["recipient_id"] in recipients,"unknown poll voter")
                 require(vote["count"] is None or (nonnegative(vote["count"]) and vote["count"]<=2**32-1),"invalid vote count")
+    if "body_completeness" in row:
+        require(row["body_completeness"] in {"full-long-text","long-text-unavailable"},"invalid body completeness")
+        if row["body_completeness"]=="full-long-text":
+            require(_string(row["body"]),"full long text must be a string")
+        else:
+            require(not header["complete"],"complete derivative contains unavailable long text")
     if "event" in row:
         e=row["event"]
         require(isinstance(e,dict) and {"type"} <= e.keys() <= {"type","started","ended","direction","state","call_type","simple_type","duration_ms","updates","target_id","target_status","details","participants"}

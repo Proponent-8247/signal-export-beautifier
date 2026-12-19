@@ -163,3 +163,28 @@ class DerivativeTests(unittest.TestCase):
         rows=[json.loads(line) for line in (self.destination/"messages.jsonl").read_bytes().splitlines()]
         self.assertTrue(all("audit" in row for row in rows))
         self.assertEqual(verify_derivative(self.destination).status,"valid-complete")
+
+    def test_verified_long_text_is_content_even_without_media_opt_in(self):
+        import base64
+        raw="Full long body with SECRET_TEXT and 😀".encode("utf-8")
+        digest=sha256(raw).hexdigest()
+        folder=self.source/"files"/digest[:2];folder.mkdir(parents=True,exist_ok=True)
+        (folder/digest).write_bytes(raw)
+        item={"chatItem":{"chatId":"2","authorId":"1","dateSent":"1700000000004","outgoing":{},
+              "standardMessage":{"text":{"body":"Full long","bodyRanges":[{"start":0,"length":4,"style":"BOLD"}]},
+              "longText":{"locatorInfo":{"plaintextHash":base64.b64encode(bytes.fromhex(digest)).decode(),"size":len(raw)}}}}}
+        with (self.source/"main.jsonl").open("ab") as stream:stream.write(row(item))
+        archive=self.base/"long-archive"
+        _,result=build_archive(self.source,archive)
+        chat=result.manifest["namespace"]+":conversation:2"
+        exported=export_bundle(archive,self.destination,ProjectionPolicy((chat,)),original_source=self.source)
+        self.assertEqual(exported.status,"valid-complete")
+        rows=[json.loads(line) for line in (self.destination/"messages.jsonl").read_bytes().splitlines()]
+        self.assertEqual(rows[-1]["body"],raw.decode())
+        self.assertEqual(rows[-1]["body_completeness"],"full-long-text")
+        self.assertEqual(rows[-1]["body_ranges"],[{"start":0,"length":4,"style":"BOLD"}])
+        self.assertFalse((self.destination/"media").exists())
+        redacted=self.base/"redacted"
+        export_bundle(archive,redacted,ProjectionPolicy((chat,),redact_literals=("SECRET_TEXT",)),original_source=self.source)
+        self.assertNotIn(b"SECRET_TEXT",(redacted/"messages.jsonl").read_bytes())
+        self.assertNotIn(b"SECRET_TEXT",(redacted/"search.js").read_bytes())

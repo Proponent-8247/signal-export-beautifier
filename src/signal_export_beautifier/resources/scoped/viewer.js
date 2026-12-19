@@ -465,6 +465,7 @@
       for(const [label,value] of [["Sent",m.sent],["Received",m.received],["Server sent",m.server_sent]]) {
         if(value){add(label,stamp(value));if(value.utc_ms!==null)add(label+" (UTC milliseconds)",value.utc_ms);}
       }
+      if(m.body_completeness)add("Body completeness",m.body_completeness);
       add("Attachments",m.attachments.length);add("Reactions",m.reactions.length);add("Revisions",m.revisions.length);
       if(m.quote?.target_id)add("Quoted message ID",m.quote.target_id);
       if(m.event?.target_id)add("Event target ID",m.event.target_id);
@@ -493,6 +494,7 @@
       }
       node.append(q);
     }
+    if(m.body_completeness==="long-text-unavailable")node.append(text("p","Full text was not available; showing exported inline text only.","warning"));
     if(m.body!==null)node.append(formattedBody(m.body,m.body_ranges));
     if(m.poll) {
       node.append(text("p",m.poll.question));

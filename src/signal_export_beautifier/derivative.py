@@ -177,13 +177,29 @@ def export_bundle(archive: Path, destination: Path, policy: ProjectionPolicy, *,
                 with generation.read_file("canonical.jsonl") as stream:
                     yield from read_canonical(stream)
             media = {}
-            if policy.include_media:
-                with generation.read_file("media.jsonl") as stream:
-                    for row in read_rows(stream):
+            # Long text is message content, not an optional binary-media disclosure.
+            with generation.read_file("media.jsonl") as stream:
+                for row in read_rows(stream):
+                    if policy.include_media or row["attachment_id"].endswith(":long-text:0"):
                         require(row["attachment_id"] not in media, "duplicate media reference")
                         media[row["attachment_id"]] = row
+            def load_long_text(value):
+                # Do not silently truncate huge untrusted text objects. Signal's
+                # pinned Desktop adapter uses a 128 KiB inline body limit.
+                if value["size"] > 16 * 1024 * 1024:
+                    return None
+                with objects.read_file(value["sha256"]) as stream:
+                    raw=stream.read(value["size"]+1)
+                    require(len(raw)==value["size"] and sha256(raw).hexdigest()==value["sha256"],
+                            "verified long-text object changed")
+                    require(not stream.read(1),"long-text object grew")
+                try:
+                    return raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    return None
             projection = Projection(records, policy, source_complete=result.status == "valid-complete",
-                                    media=media, source_verification="records-and-selected-media")
+                                    media=media, source_verification="records-and-selected-media",
+                                    long_text_loader=load_long_text)
             fault("projection-planned")
             with SecureRoot(destination.parent) as parent:
                 _reject_source_ancestors(parent)
