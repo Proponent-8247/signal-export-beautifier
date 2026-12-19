@@ -6,8 +6,10 @@ import sys
 import tempfile
 import unittest
 
-from signal_export_beautifier.diagnostics import FAILURES, PHASES, failure_code
+from signal_export_beautifier.diagnostics import FAILURES, PHASES, failure_code, parse_activity
 from signal_export_beautifier.pathrules import UnsafePathError
+from signal_export_beautifier.acquisition import snapshot
+from signal_export_beautifier.securefs import SecureRoot
 
 
 class DiagnosticsTests(unittest.TestCase):
@@ -20,6 +22,23 @@ class DiagnosticsTests(unittest.TestCase):
         ]:
             self.assertEqual(failure_code(error),expected)
             self.assertNotIn("SECRET_CANARY",FAILURES[expected])
+
+    def test_measured_activity_and_protocol(self):
+        with tempfile.TemporaryDirectory() as name:
+            path=Path(name).resolve()
+            (path/"metadata.json").write_bytes(b"123")
+            (path/"main.jsonl").write_bytes(b"456789")
+            events=[]
+            def activity(*values,force=False):
+                events.append(values)
+            with SecureRoot(path) as root:
+                inventory=snapshot(root,activity=activity)
+            self.assertEqual(sum(entry.length for entry in inventory.files),9)
+            self.assertEqual(events[-1],("scan-source",9,-1,2,-1))
+            self.assertEqual(parse_activity("Activity: copy-source 9 9 2 2"),("copy-source",9,9,2,2))
+            for value in ("Activity: copy-source 99 9 2 2","Activity: scan-source -1 -1 0 -1",
+                          "Activity: scan-source SECRET_CANARY -1 0 -1","Activity: invalid 0 0 0 0"):
+                self.assertIsNone(parse_activity(value))
 
     def test_cli_diagnostic_protocol(self):
         with tempfile.TemporaryDirectory() as name:

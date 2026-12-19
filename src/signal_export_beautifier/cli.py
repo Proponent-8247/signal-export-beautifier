@@ -6,6 +6,7 @@ import json
 from collections import Counter
 from pathlib import Path
 import sys
+from time import monotonic
 
 from .acquisition import snapshot
 from .canonical import CanonicalReader, canonical_json
@@ -42,6 +43,19 @@ def _progress(enabled):
     return report
 
 
+def _activity(enabled):
+    if not enabled:
+        return None
+    last=0.0
+    def report(phase,done,total,files,file_total,*,force=False):
+        nonlocal last
+        now=monotonic()
+        if force or now-last>=1:
+            print(f"Activity: {phase} {done} {total} {files} {file_total}",file=sys.stderr,flush=True)
+            last=now
+    return report
+
+
 def _status(result, diagnostic=lambda _: None):
     if result.status == "invalid":
         diagnostic("verification-failed")
@@ -54,12 +68,12 @@ def _status(result, diagnostic=lambda _: None):
     return EXIT.get(result.status, 1)
 
 
-def _source_report(source, destination=None, *, full=False, progress=lambda _: None):
+def _source_report(source, destination=None, *, full=False, progress=lambda _: None, activity=None):
     with SecureRoot(source) as root:
         if destination is not None:
             preflight_destination(root, destination)
         progress("scan-source")
-        inv = snapshot(root, include_media=full)
+        inv = snapshot(root, include_media=full, activity=activity)
         progress("index-source")
         with root.open_file("metadata.json") as metadata, root.open_file("main.jsonl") as main:
             reader = CanonicalReader(metadata, main)
@@ -76,7 +90,7 @@ def _source_report(source, destination=None, *, full=False, progress=lambda _: N
                 if item.kind == "chat" and item.payload and item.payload.get("entity_id"):
                     chats.append(item.payload["entity_id"])
         progress("recheck-source")
-        require(snapshot(root, include_media=full) == inv, "source changed during inspection")
+        require(snapshot(root, include_media=full, activity=activity, phase="recheck-source") == inv, "source changed during inspection")
         return {"status":"planned" if destination else "inspected",
                 "source_sha256":inv.sha256,"full_source_inventory":full,
                 "files":len(inv.files),"bytes":sum(e.length for e in inv.files),
@@ -212,12 +226,13 @@ def main(argv=None):
     parser=build_arg_parser()
     args=parser.parse_args(argv)
     progress=_progress(args.progress)
+    activity=_activity(args.progress)
     def diagnostic(code):
         if args.troubleshoot:
             print("Diagnostic: "+code,file=sys.stderr,flush=True)
     try:
         if args.command in {"inspect","plan"}:
-            report=_source_report(args.input,getattr(args,"output",None),full=args.command=="plan",progress=progress)
+            report=_source_report(args.input,getattr(args,"output",None),full=args.command=="plan",progress=progress,activity=activity)
             _print(report)
             if not report["interpretation_complete_before_media"]:
                 diagnostic("incomplete")
@@ -226,7 +241,7 @@ def main(argv=None):
             progress("scan-source")
             generation,result=build_archive(args.input,args.output,best_effort=args.best_effort,
                                             expected_source_sha256=args.expect_source_sha256, reuse_verified=args.reuse_verified,
-                                            fault=progress)
+                                            fault=progress,activity=activity)
             _print({"generation":generation,"status":result.status,"manifest_sha256":result.manifest_sha256})
             if result.status=="valid-incomplete":
                 diagnostic("incomplete")

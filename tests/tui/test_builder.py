@@ -1,15 +1,19 @@
 """Installed optional builder acceptance; no real private data."""
 import asyncio
+import io
 import json
+from contextlib import redirect_stdout
 from pathlib import Path
 import tempfile
 import threading
+import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from textual.widgets import Button, Checkbox, Input, OptionList, ProgressBar, Select, SelectionList, Static
 
-from signal_export_beautifier.tui import create_app, _local_label, _picker_directory
+from signal_export_beautifier.tui import create_app, _local_label, _picker_directory, main as tui_main
 from signal_export_beautifier.securefs import SecureRoot
 from signal_export_beautifier.pathrules import UnsafePathError
 from signal_export_beautifier.generation import build_archive, verify_current
@@ -405,6 +409,24 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.archive.exists())
             self.assertFalse(app.busy)
 
+    def test_private_troubleshooting_report(self):
+        prefix=self.base/"environment"
+        prefix.mkdir(mode=0o700)
+        def factory(trace,report_path,troubleshooting):
+            self.assertTrue(troubleshooting)
+            self.assertIsNotNone(report_path)
+            return SimpleNamespace(run=lambda:trace("operation=plan"),return_code=0)
+        with patch("sys.prefix",str(prefix)), patch("sys.argv",["tui","-troubleshoot"]), \
+                patch("signal_export_beautifier.tui.create_app",side_effect=factory), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(tui_main(),0)
+        reports=list(prefix.glob("seb-diagnostics-*/report.log"))
+        self.assertEqual(len(reports),1)
+        data=reports[0].read_text(encoding="utf-8")
+        self.assertIn("operation=plan",data)
+        self.assertIn("session-ended",data)
+        self.assertNotIn(str(prefix),data)
+        self.assertIn(str(reports[0]),output.getvalue())
+
     async def test_busy_progress_and_quit_gate(self):
         events=[]
         app=create_app(trace=events.append,troubleshooting=True)
@@ -414,6 +436,7 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         async def controlled(args,progress,selection=None):
             self.assertEqual(args[0],"plan")
             progress("inventory-frozen")
+            progress("Activity: copy-source 1048576 2097152 1 2")
             started.set()
             await finish.wait()
             return 0,{"source_sha256":"1"*64,"files":2,"bytes":10}
@@ -433,6 +456,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(app.query_one("#operation-progress",ProgressBar).display)
                     self.assertIn("elapsed",str(app.query_one("#operation-detail",Static).render()))
                     self.assertIn("phase=inventory-frozen",events)
+                    self.assertIn("1.0 MiB / 2.0 MiB",str(app.query_one("#operation-detail",Static).render()))
+                    self.assertTrue(any("activity=copy-source bytes=1048576" in event for event in events))
                     app.action_quit()
                     self.assertTrue(app.busy)
                     self.assertIn("quit is disabled",app.status_message)

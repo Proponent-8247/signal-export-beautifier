@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from .canonical import SourceChangedError
 from .derivative import _reject_source_ancestors
-from .diagnostics import FAILURES, PHASES, failure_code
+from .diagnostics import FAILURES, PHASES, failure_code, parse_activity
 from .pathrules import portable_component
 from .private_workspace import PrivateDirectory, SessionArchive
 from .securefs import SecureRoot, preflight_destination
@@ -38,6 +38,9 @@ def _path(value):
         return str(path.expanduser().absolute())
     except (OSError, RuntimeError, ValueError):
         raise ValueError("Enter a valid local path; home folder expansion failed.") from None
+
+
+PICKER_TIMEOUT=30
 
 
 def _picker_roots():
@@ -81,6 +84,15 @@ def _picker_new_path(parent, name):
     return parent / name
 
 
+def _prepare_workspace(source,view):
+    with SecureRoot(source) as original, SecureRoot(view.parent) as parent:
+        preflight_destination(original,view)
+        _reject_source_ancestors(parent)
+        if view.name.casefold() in {name.casefold() for name in parent.listdir()}:
+            raise ValueError("Quick export needs a new output folder.")
+        return SessionArchive.create(parent,original)
+
+
 async def run_cli(args, progress, selection=None):
     """Use the installed CLI, no shell, no raw output in terminal diagnostics."""
     args=list(args)
@@ -99,6 +111,8 @@ async def run_cli(args, progress, selection=None):
                 progress(text[10:])
             elif text.startswith("Diagnostic: ") and text[12:] in FAILURES:
                 progress("diagnostic:"+text[12:])
+            elif parse_activity(text) is not None:
+                progress(text)
 
     async def send_selection():
         if selection is None:
@@ -221,7 +235,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             try:
                 await operation(*args)
             except (OSError, ValueError, RuntimeError) as error:
-                code=failure_code(error)
+                code="browse-timeout" if isinstance(error,TimeoutError) else failure_code(error)
                 trace("picker-failure="+code)
                 self.show_error(FAILURES[code])
             finally:
@@ -234,7 +248,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             self.show_error("Reading folder names ...")
             trace("picker-read-start")
             try:
-                entries = await asyncio.wait_for(asyncio.to_thread(_picker_directory, path, self.source),30)
+                entries = await asyncio.wait_for(asyncio.to_thread(_picker_directory, path, self.source),PICKER_TIMEOUT)
             except TimeoutError:
                 # Stop this navigation; a blocked OS read may finish later.
                 trace("picker-failure=browse-timeout")
@@ -373,7 +387,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
         #status { height: auto; min-height: 3; padding: 0 1; border-top: solid $accent; }
         #operation-progress { height: 1; display: none; }
         #operation-detail { height: auto; display: none; padding: 0 1; }
-        #troubleshoot-note { height: auto; padding: 0 1; }
+        #troubleshoot-note { height: auto; max-height: 2; padding: 0 1; }
         """
         busy=False
         plan=None
@@ -390,6 +404,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             self.operation_name=""
             self.operation_phase="launch-command"
             self.operation_step=""
+            self.activity_text=""
             self.last_failure=None
             self.last_heartbeat=0
 
@@ -505,7 +520,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             if not self.busy or self.operation_started is None:
                 return
             seconds=int(monotonic()-self.operation_started)
-            detail.update(Text(f"{self.operation_name} {self.operation_step} | {PHASES[self.operation_phase]} | {seconds//60}:{seconds%60:02d} elapsed"))
+            detail.update(Text(f"{self.operation_name} {self.operation_step} | {PHASES[self.operation_phase]} | {seconds//60}:{seconds%60:02d} elapsed"+self.activity_text))
             if seconds>=self.last_heartbeat+15:
                 self.last_heartbeat=seconds
                 trace(f"heartbeat={self.operation_phase} elapsed={seconds}s")
@@ -513,12 +528,25 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
         def progress(self,event):
             if event in PHASES:
                 self.operation_phase=event
+                self.activity_text=""
                 trace("phase="+event)
                 self.status("Progress: "+event)
                 self.refresh_progress()
             elif event.startswith("diagnostic:") and event[11:] in FAILURES:
                 self.last_failure=event[11:]
                 trace("failure="+self.last_failure)
+            else:
+                counters=parse_activity(event)
+                if counters is not None:
+                    phase,done,total,files,file_total=counters
+                    self.operation_phase=phase
+                    size=f"{done/1048576:,.1f} MiB"
+                    if total>=0:
+                        size+=f" / {total/1048576:,.1f} MiB"
+                    count=f"{files:,}" if file_total<0 else f"{files:,}/{file_total:,}"
+                    self.activity_text=f" | {size}; {count} "+("objects checked" if phase=="copy-source" else "files read")
+                    trace("activity="+phase+f" bytes={done} total_bytes={total} files={files} total_files={file_total}")
+                    self.refresh_progress()
 
         def failure(self,error):
             self.last_failure=failure_code(error)
@@ -533,6 +561,9 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             self.progress("launch-command")
             code,result=await run_cli(args,self.progress,selection)
             trace("exit="+str(code))
+            if (code not in {0,3} or result is None) and self.last_failure is None:
+                self.last_failure="unexpected-error"
+                trace("failure="+self.last_failure)
             return code,result
 
         def update_workflow(self):
@@ -587,6 +618,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             self.last_heartbeat=0
             self.operation_name=action
             self.operation_step=""
+            self.activity_text=""
             self.operation_phase="launch-command"
             trace("operation="+action)
             self.refresh_progress()
@@ -604,6 +636,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                 try:
                     paths=(self.path("source"),self.path("view"))
                 except ValueError as error:
+                    self.failure(error)
                     self.status(str(error))
                     return
                 self.start_operation("prepare",None,paths)
@@ -720,6 +753,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                 else:
                     return
             except ValueError as error:
+                self.failure(error)
                 self.status(str(error))
                 return
             self.start_operation(action,args,state,selection)
@@ -756,13 +790,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             best=["--best-effort"] if self.checked("best") else []
             self.operation_step="(step 1/3: plan)"
             self.progress("prepare-workspace")
-            with SecureRoot(source) as original, SecureRoot(view.parent) as parent:
-                preflight_destination(original,view)
-                _reject_source_ancestors(parent)
-                if view.name.casefold() in {name.casefold() for name in parent.listdir()}:
-                    raise ValueError("Quick export needs a new output folder.")
-                self.quick_workspace=SessionArchive.create(parent,original)
-                self.quick_paths=paths
+            self.quick_workspace=await asyncio.to_thread(_prepare_workspace,source,view)
+            self.quick_paths=paths
             self.update_workflow()
             archive=str(self.quick_workspace.archive)
             code,result=await self.execute_cli(["plan","-i",str(source),"-o",archive])
@@ -882,6 +911,8 @@ def main():
             return 2
         try:
             app.run()
+            code=getattr(app,"return_code",None) or 0
+            trace("builder-exit="+str(code))
         finally:
             trace("session-ended")
             if report_path is not None:
@@ -890,7 +921,7 @@ def main():
                 except (OSError,ValueError,RuntimeError):
                     report_failed=True
                 print("Diagnostic report"+(" (may be incomplete)" if report_failed else "")+": "+str(report_path))
-    return 0
+    return code
 
 
 if __name__=="__main__":

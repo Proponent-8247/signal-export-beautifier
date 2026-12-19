@@ -98,18 +98,32 @@ def _publish(root, generation, digest, fault):
     return pointer
 
 
-def _emit_generation(source, inventory, generation, fault):
+def _emit_generation(source, inventory, generation, fault, activity=None):
     by_name = {e.name: e for e in inventory.files}
     unique = {}
     for entry in inventory.files:
         require(unique.setdefault(entry.sha256, entry).length == entry.length,
                 "conflicting raw object sizes")
     files = []
+    bytes_copied = 0
+    total_bytes = sum(entry.length for entry in unique.values())
+
+    def advance(count):
+        nonlocal bytes_copied
+        bytes_copied += count
+        activity("copy-source", bytes_copied, total_bytes, len(files), len(unique))
+
+    if activity is not None:
+        activity("copy-source", 0, total_bytes, 0, len(unique), force=True)
     with generation.subdirectory("objects", create=True) as objects:
         for digest, entry in sorted(unique.items()):
             with objects.create_file(digest) as sink:
-                copy_inventory_file(source, entry, sink)
+                copy_inventory_file(source, entry, sink, advance=advance if activity is not None else None)
             files.append(InventoryEntry("objects/" + digest, entry.length, digest))
+            if activity is not None:
+                activity("copy-source", bytes_copied, total_bytes, len(files), len(unique))
+        if activity is not None:
+            activity("copy-source", bytes_copied, total_bytes, len(files), len(unique), force=True)
         fault("objects-copied")
         signatures = object_signatures(objects, unique.values())
         media_index = InventoryMedia(inventory.files, signatures)
@@ -138,7 +152,7 @@ def _emit_generation(source, inventory, generation, fault):
                 length, digest = stream_digest(stream)
             files.append(InventoryEntry(name, length, digest))
     fault("records-written")
-    verify_snapshot(source, inventory)
+    verify_snapshot(source, inventory, activity=activity)
     fault("source-reconciled")
     manifest = make_manifest(inventory, namespace, files, record_counts, media_counts)
     raw = wire(manifest)
@@ -148,7 +162,7 @@ def _emit_generation(source, inventory, generation, fault):
 
 
 def build_archive(source_path: Path, destination: Path, *, best_effort=False, fault=None,
-                  expected_source_sha256=None, reuse_verified=False):
+                  expected_source_sha256=None, reuse_verified=False, activity=None):
     """Build and verify a new generation; never modify previous generations.
 
     The fault hook is an internal test seam. Any prepublication exception
@@ -158,7 +172,7 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
     source_path, destination = Path(source_path), Path(destination)
     with SecureRoot(source_path) as source:
         preflight_destination(source, destination)
-        inventory = snapshot(source)
+        inventory = snapshot(source, activity=activity)
         require(expected_source_sha256 is None or expected_source_sha256 == inventory.sha256,
                 "planned source inventory changed")
         fault("inventory-frozen")
@@ -177,7 +191,7 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                     if reuse_verified and previous is not None and current.manifest["cache_key"] == preservation_cache_key(inventory.sha256):
                         if current.status != "valid-complete" and not best_effort:
                             raise IncompleteArchive("strict reuse refused incomplete interpretation")
-                        verify_snapshot(source, inventory)
+                        verify_snapshot(source, inventory, activity=activity)
                         preflight_destination(source, destination)
                         root.verify()
                         require(_pointer(root) == previous, "current pointer changed during reuse")
@@ -186,14 +200,14 @@ def build_archive(source_path: Path, destination: Path, *, best_effort=False, fa
                     with root.subdirectory("generations") as generations, \
                             generations.subdirectory(generation_id, create=True) as generation:
                         fault("candidate-created")
-                        digest = _emit_generation(source, inventory, generation, fault)
+                        digest = _emit_generation(source, inventory, generation, fault, activity)
                         path = generation.path
                     result = verify_generation(path, expected_sha256=digest)
                     require(result.valid, "candidate failed integrity verification")
                     if result.status != "valid-complete" and not best_effort:
                         raise IncompleteArchive("strict publication refused incomplete interpretation")
                     fault("candidate-verified")
-                    verify_snapshot(source, inventory)
+                    verify_snapshot(source, inventory, activity=activity)
                     preflight_destination(source, destination)
                     root.verify()
                     _publish(root, generation_id, digest, fault)

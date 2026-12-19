@@ -9,6 +9,7 @@ PHASES = {
     "launch-command": "Starting local command",
     "prepare-workspace": "Checking and creating a private working directory",
     "scan-source": "Reading and hashing source files",
+    "copy-source": "Copying and checking unique source objects",
     "index-source": "Reading records and resolving conversations",
     "recheck-source": "Rechecking the original inventory",
     "inventory-frozen": "Source inventory verified",
@@ -53,6 +54,10 @@ FAILURES = {
     "unexpected-error": "An unexpected operation error occurred. Review the diagnostic report.",
     "cancelled": "Operation cancelled; no unverified candidate will be promoted.",
     "browse-timeout": "Folder scan did not finish. Cancel or choose Home, Up or a different local drive.",
+    "io-timeout": "A filesystem operation timed out. Check local storage.",
+    "plan-required": "Plan the exact source and archive paths before building.",
+    "selection-required": "Load conversations and select at least one.",
+    "original-required": "Provide the original source or explicitly acknowledge detached mode for an existing archive.",
 }
 
 # Exact internal reasons only; never copy arbitrary exception text into a report.
@@ -84,6 +89,13 @@ _REASONS = {
     "candidate failed integrity verification": "verification-failed",
     "not a private v1 archive root": "unsupported-format",
     "Quick export needs a new output folder.": "destination-exists",
+    "Plan these exact source and archive paths first.": "plan-required",
+    "Select at least one conversation.": "selection-required",
+    "Load conversations from this archive first.": "selection-required",
+    "Prepare and load conversations first.": "selection-required",
+    "Supply the original export path or explicitly select detached mode.": "original-required",
+    "Archive is incomplete; explicit best effort is required.": "incomplete",
+    "Plan is incomplete; explicitly enable best effort or correct the source.": "incomplete",
 }
 
 def failure_code(error):
@@ -92,9 +104,9 @@ def failure_code(error):
     if isinstance(error, UnsupportedArchive):
         return "unsupported-format"
     if isinstance(error, TimeoutError):
-        return "browse-timeout"
+        return "io-timeout"
     if isinstance(error, OSError):
-        if error.errno in {errno.ENOSPC, errno.EDQUOT} or getattr(error, "winerror", None) in {39, 112}:
+        if error.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", -1)} or getattr(error, "winerror", None) in {39, 112}:
             return "disk-full"
     if error.args and isinstance(error.args[0], str) and error.args[0] in _REASONS:
         return _REASONS[error.args[0]]
@@ -113,3 +125,17 @@ def failure_code(error):
     if isinstance(error, ValueError):
         return "invalid-input"
     return "unexpected-error"
+
+
+def parse_activity(line):
+    """Accept only the fixed phase and bounded decimal counters, not arbitrary stderr."""
+    parts=line.split()
+    if len(parts)!=6 or parts[0]!="Activity:" or parts[1] not in {"scan-source","recheck-source","copy-source"}:
+        return None
+    if any(len(value)>20 or (value!="-1" and (not value.isascii() or not value.isdecimal()))
+           for value in parts[2:]):
+        return None
+    done,total,files,file_total=map(int,parts[2:])
+    if done<0 or files<0 or (total!=-1 and done>total) or (file_total!=-1 and files>file_total):
+        return None
+    return parts[1],done,total,files,file_total

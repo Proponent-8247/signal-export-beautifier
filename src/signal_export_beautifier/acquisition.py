@@ -22,7 +22,7 @@ def inventory_digest(entries: Iterable[InventoryEntry]) -> str:
     return digest.hexdigest()
 
 
-def stream_digest(stream: BinaryIO, sink: BinaryIO | None = None) -> tuple[int, str]:
+def stream_digest(stream: BinaryIO, sink: BinaryIO | None = None, *, advance=None) -> tuple[int, str]:
     size = 0
     digest = sha256()
     while block := stream.read(1024 * 1024):
@@ -30,6 +30,8 @@ def stream_digest(stream: BinaryIO, sink: BinaryIO | None = None) -> tuple[int, 
             raise OSError("short staged write")
         digest.update(block)
         size += len(block)
+        if advance is not None:
+            advance(len(block))
     return size, digest.hexdigest()
 
 
@@ -44,15 +46,28 @@ def iter_source_files(root: SecureRoot) -> Iterator[str]:
             yield name
 
 
-def snapshot(root: SecureRoot, *, include_media: bool = True) -> SourceInventory:
+def snapshot(root: SecureRoot, *, include_media: bool = True, activity=None, phase="scan-source") -> SourceInventory:
     # Inspection/no-media planning can use only the two source streams.
     # Private preservation must call this with include_media=True.
     names = iter_source_files(root) if include_media else iter(("metadata.json", "main.jsonl"))
     entries = []
+    bytes_read = 0
+
+    def advance(count):
+        nonlocal bytes_read
+        bytes_read += count
+        activity(phase, bytes_read, -1, len(entries), -1)
+
+    if activity is not None:
+        activity(phase, 0, -1, 0, -1, force=True)
     for name in names:
         with root.open_file(name) as stream:
-            size, digest = stream_digest(stream)
+            size, digest = stream_digest(stream, advance=advance if activity is not None else None)
         entries.append(InventoryEntry(name, size, digest))
+        if activity is not None:
+            activity(phase, bytes_read, -1, len(entries), -1)
+    if activity is not None:
+        activity(phase, bytes_read, -1, len(entries), -1, force=True)
     entries.sort(key=lambda entry: entry.name)
     if not {"metadata.json", "main.jsonl"}.issubset({entry.name for entry in entries}):
         raise ValueError("required source streams missing")
@@ -60,7 +75,7 @@ def snapshot(root: SecureRoot, *, include_media: bool = True) -> SourceInventory
     return SourceInventory(tuple(entries), inventory_digest(entries))
 
 
-def copy_inventory_file(root: SecureRoot, entry: InventoryEntry, sink: BinaryIO) -> None:
+def copy_inventory_file(root: SecureRoot, entry: InventoryEntry, sink: BinaryIO, *, advance=None) -> None:
     """Copy to an exclusive caller-owned staging sink and verify its bytes."""
     if not sink.readable() or not sink.writable() or not sink.seekable():
         raise ValueError("readable writable seekable private staging sink required")
@@ -69,7 +84,7 @@ def copy_inventory_file(root: SecureRoot, entry: InventoryEntry, sink: BinaryIO)
         raise ValueError("nonempty staging sink")
     sink.seek(0)
     with root.open_file(entry.name) as source:
-        observed = stream_digest(source, sink)
+        observed = stream_digest(source, sink, advance=advance)
     sink.flush()
     if observed != (entry.length, entry.sha256):
         raise SourceChangedError("source file no longer matches inventory")
@@ -79,6 +94,6 @@ def copy_inventory_file(root: SecureRoot, entry: InventoryEntry, sink: BinaryIO)
     sink.seek(0)
 
 
-def verify_snapshot(root: SecureRoot, expected: SourceInventory) -> None:
-    if snapshot(root) != expected:
+def verify_snapshot(root: SecureRoot, expected: SourceInventory, *, activity=None) -> None:
+    if snapshot(root, activity=activity, phase="recheck-source") != expected:
         raise SourceChangedError("source inventory changed")
