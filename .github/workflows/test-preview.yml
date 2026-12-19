@@ -1,4 +1,4 @@
-name: Draft dev33 testing archive
+name: Draft dev35 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: 84ea2041fff678405504d9f3aeb42356cffe755c
-      TAG: v1.0.0.dev33-test
-      ROOT: signal-export-beautifier-1.0.0.dev33
+      CANDIDATE: 206250f56978123f8cd6fac9a15885c1baa29718
+      TAG: v1.0.0.dev35-test
+      ROOT: signal-export-beautifier-1.0.0.dev35
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: 84ea2041fff678405504d9f3aeb42356cffe755c
+          ref: 206250f56978123f8cd6fac9a15885c1baa29718
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev33 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes progress, measured I/O and private troubleshooting reports plus bounded picker reads, sanitized CLI path errors, robust stderr drainage, interpreter-identity checks and stricter temporary archive cleanup. Exact candidate regression tests and independent acceptance are pending; the intermittent picker root cause is not certified. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
+            --draft --prerelease --title "v1.0.0.dev35 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes ordinary existing archive permissions without ACL changes, early destination preflight, persistent aggregate record/reason/media results, measured throughput and phase ETA, and one fewer full source reconciliation. New private entries retain restrictive defaults; trusted mutation-parent and automatic cleanup safety checks remain. Exact Windows and Linux official fixture checks passed; remaining candidate and independent acceptance are pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
