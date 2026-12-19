@@ -514,11 +514,12 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             trace(f"terminal={self.size.width}x{self.size.height}")
 
         def refresh_progress(self):
-            detail=self.query_one("#operation-detail",Static)
-            bar=self.query_one("#operation-progress",ProgressBar)
-            detail.display=bar.display=self.busy
+            # The idle timer must not query the main screen during a modal.
             if not self.busy or self.operation_started is None:
                 return
+            detail=self.query_one("#operation-detail",Static)
+            bar=self.query_one("#operation-progress",ProgressBar)
+            detail.display=bar.display=True
             seconds=int(monotonic()-self.operation_started)
             detail.update(Text(f"{self.operation_name} {self.operation_step} | {PHASES[self.operation_phase]} | {seconds//60}:{seconds%60:02d} elapsed"+self.activity_text))
             if seconds>=self.last_heartbeat+15:
@@ -859,7 +860,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             finally:
                 trace("operation-finished="+action)
                 self.busy=False
-                self.refresh_progress()
+                self.query_one("#operation-detail",Static).display=False
+                self.query_one("#operation-progress",ProgressBar).display=False
                 self.query_one("#form").disabled=False
                 self.update_workflow()
 

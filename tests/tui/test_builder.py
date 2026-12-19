@@ -194,6 +194,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
                     picker=app.screen
                     self.assertTrue(picker.loading)
                     self.assertTrue(picker.query_one("#picker-use",Button).disabled)
+                    self.assertTrue(picker.query_one("#picker-progress",ProgressBar).display)
+                    await pilot.pause(0.6)
                     await asyncio.wait_for(pilot.press("escape"),timeout=3)
                     await pilot.pause()
                     self.assertIsNot(app.screen,picker)
@@ -202,6 +204,36 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
                     release.set()
                 await pilot.pause()
                 self.assertEqual(app.query_one("#source",Input).value,str(self.base))
+
+    async def test_picker_timeout_leaves_navigation_usable(self):
+        fixture(self.source)
+        release=threading.Event()
+        entered=threading.Event()
+        events=[]
+        def slow(path,source):
+            entered.set()
+            release.wait(10)
+            return []
+        app=create_app(trace=events.append)
+        with patch("signal_export_beautifier.tui._picker_directory",side_effect=slow), \
+                patch("signal_export_beautifier.tui.PICKER_TIMEOUT",0.3):
+            async with app.run_test(size=(80,24)) as pilot:
+                app.query_one("#source",Input).value=str(self.base)
+                app.query_one("#browse-source",Button).focus()
+                await pilot.press("enter")
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait,5))
+                    picker=app.screen
+                    await pilot.pause(0.7)
+                    self.assertFalse(picker.loading)
+                    self.assertFalse(picker.query_one("#picker-progress",ProgressBar).display)
+                    self.assertFalse(picker.query_one("#picker-home",Button).disabled)
+                    self.assertIn("picker-failure=browse-timeout",events)
+                    await pilot.press("escape")
+                    await pilot.pause()
+                    self.assertIsNot(app.screen,picker)
+                finally:
+                    release.set()
 
     async def test_invalid_manual_path_is_recoverable(self):
         fixture(self.source)
