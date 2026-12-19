@@ -19,6 +19,7 @@ EXPECTED_MODULES=[
     "cli.py",
     "derivative.py",
     "derivative_format.py",
+    "diagnostics.py",
     "generation.py",
     "inventory_media.py",
     "manifest.py",

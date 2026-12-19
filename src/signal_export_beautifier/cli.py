@@ -10,6 +10,7 @@ import sys
 from .acquisition import snapshot
 from .canonical import CanonicalReader, canonical_json
 from .derivative import export_bundle
+from .diagnostics import failure_code
 from .generation import (IncompleteArchive, build_archive, inspect_recovery, open_archive,
                          promote_generation, quarantine_generation, verify_current, _pointer)
 from .manifest import read_canonical, require
@@ -41,17 +42,25 @@ def _progress(enabled):
     return report
 
 
-def _status(result):
+def _status(result, diagnostic=lambda _: None):
+    if result.status == "invalid":
+        diagnostic("verification-failed")
+    elif result.status == "unsupported":
+        diagnostic("unsupported-format")
+    elif result.status == "valid-incomplete":
+        diagnostic("incomplete")
     _print({"status": result.status, "reason": result.reason,
             "manifest_sha256": result.manifest_sha256})
     return EXIT.get(result.status, 1)
 
 
-def _source_report(source, destination=None, *, full=False):
+def _source_report(source, destination=None, *, full=False, progress=lambda _: None):
     with SecureRoot(source) as root:
         if destination is not None:
             preflight_destination(root, destination)
+        progress("scan-source")
         inv = snapshot(root, include_media=full)
+        progress("index-source")
         with root.open_file("metadata.json") as metadata, root.open_file("main.jsonl") as main:
             reader = CanonicalReader(metadata, main)
             index = RelationshipIndex.build(reader.namespace, reader.records())
@@ -66,6 +75,7 @@ def _source_report(source, destination=None, *, full=False):
                 counts[item.disposition] += 1
                 if item.kind == "chat" and item.payload and item.payload.get("entity_id"):
                     chats.append(item.payload["entity_id"])
+        progress("recheck-source")
         require(snapshot(root, include_media=full) == inv, "source changed during inspection")
         return {"status":"planned" if destination else "inspected",
                 "source_sha256":inv.sha256,"full_source_inventory":full,
@@ -75,14 +85,19 @@ def _source_report(source, destination=None, *, full=False):
                 "interpretation_complete_before_media":counts.keys() <= {"interpreted","blank"}}
 
 
-def _archive_chats(path, *, expected=None, labels=False):
+def _archive_chats(path, *, expected=None, labels=False, progress=lambda _: None):
+    progress("verify-archive-input")
     with open_archive(path) as root, root.lock_file("LOCK"):
         pointer = _pointer(root)
         require(pointer is not None, "no published generation")
         require(expected is None or pointer["manifest_sha256"] == expected, "archive changed")
         generation = root.path/"generations"/pointer["generation"]
         result = verify_projection_input(generation,expected_sha256=pointer["manifest_sha256"])
+        if result.status == "unsupported":
+            from .manifest import UnsupportedArchive
+            raise UnsupportedArchive("unsupported archive contract")
         require(result.valid,"private archive failed verification")
+        progress("read-conversations")
         counts=Counter()
         chats={}
         profiles={}
@@ -134,6 +149,8 @@ def build_arg_parser():
     def command(name, description):
         p=commands.add_parser(name,help=description,description=description)
         p.add_argument("--no-interactive",action="store_true",help="All commands are noninteractive")
+        p.add_argument("--progress",action="store_true",help="Emit non-sensitive phase progress to stderr")
+        p.add_argument("-troubleshoot","--troubleshoot",action="store_true",help="Emit fixed, non-sensitive diagnostic categories to stderr")
         return p
     def source(p):
         p.add_argument("-i","--input",required=True,type=_path)
@@ -149,7 +166,6 @@ def build_arg_parser():
     source(p);output(p)
     p=command("build","Publish a private generation, preserving all raw source bytes")
     source(p);output(p);best(p)
-    p.add_argument("--progress",action="store_true",help="Emit non-sensitive phase progress to stderr")
     p.add_argument("--expect-source-sha256",help="Require the full source digest from plan before writing")
     p.add_argument("--reuse-verified",action="store_true",help="Reuse an unchanged fully reverified generation")
     p=command("list","List stable private conversation IDs and counts")
@@ -160,7 +176,6 @@ def build_arg_parser():
     guard=p.add_mutually_exclusive_group(required=True)
     guard.add_argument("--original-source",type=_path,help="Original export directory protected against destination overlap")
     guard.add_argument("--detached-source",action="store_true",help="Explicitly acknowledge original source path is unavailable or unknown")
-    p.add_argument("--progress",action="store_true",help="Emit non-sensitive phase progress to stderr")
     selection=p.add_mutually_exclusive_group(required=True)
     selection.add_argument("--chat",action="append",help="Stable ID from list; repeat to select multiple")
     selection.add_argument("--chat-stdin",action="store_true",help="Read an explicit JSON array of stable IDs from redirected stdin")
@@ -196,24 +211,35 @@ def main(argv=None):
         return 2
     parser=build_arg_parser()
     args=parser.parse_args(argv)
+    progress=_progress(args.progress)
+    def diagnostic(code):
+        if args.troubleshoot:
+            print("Diagnostic: "+code,file=sys.stderr,flush=True)
     try:
         if args.command in {"inspect","plan"}:
-            report=_source_report(args.input,getattr(args,"output",None),full=args.command=="plan")
+            report=_source_report(args.input,getattr(args,"output",None),full=args.command=="plan",progress=progress)
             _print(report)
+            if not report["interpretation_complete_before_media"]:
+                diagnostic("incomplete")
             return 0 if report["interpretation_complete_before_media"] else 3
         if args.command=="build":
+            progress("scan-source")
             generation,result=build_archive(args.input,args.output,best_effort=args.best_effort,
                                             expected_source_sha256=args.expect_source_sha256, reuse_verified=args.reuse_verified,
-                                            fault=_progress(args.progress))
+                                            fault=progress)
             _print({"generation":generation,"status":result.status,"manifest_sha256":result.manifest_sha256})
+            if result.status=="valid-incomplete":
+                diagnostic("incomplete")
             return EXIT[result.status]
         if args.command=="list":
-            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256,labels=args.labels)
+            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256,labels=args.labels,progress=progress)
             _print({"status":result.status,"manifest_sha256":result.manifest_sha256,
                     "verification_coverage":result.coverage,"conversations":chats})
+            if result.status=="valid-incomplete":
+                diagnostic("incomplete")
             return EXIT[result.status]
         if args.command=="export":
-            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256)
+            result,chats=_archive_chats(args.input,expected=args.expect_manifest_sha256,progress=progress)
             if args.chat_stdin:
                 require(not sys.stdin.isatty(), "redirected JSON selection required")
                 selected=json.loads(sys.stdin.read())
@@ -227,14 +253,16 @@ def main(argv=None):
                                     best_effort=args.best_effort)
             formats=("html","jsonl") if args.format=="both" else (args.format,)
             return _status(export_bundle(args.input,args.output,policy,formats=formats,
-                                         expected_manifest_sha256=result.manifest_sha256, fault=_progress(args.progress),
-                                         original_source=args.original_source, detached_source=args.detached_source))
+                                         expected_manifest_sha256=result.manifest_sha256, fault=progress,
+                                         original_source=args.original_source, detached_source=args.detached_source),diagnostic)
         if args.command=="verify":
+            progress("check-integrity")
             with SecureRoot(args.input) as root:
                 private="FORMAT" in root.listdir()
             verify=verify_current if private else verify_derivative
-            return _status(verify(args.input,expected_sha256=args.expect_manifest_sha256))
+            return _status(verify(args.input,expected_sha256=args.expect_manifest_sha256),diagnostic)
         if args.command=="recover":
+            progress("inspect-recovery")
             if args.quarantine_generation:
                 if not args.expect_current_manifest_sha256 or args.expect_manifest_sha256 or args.best_effort:
                     parser.error("quarantine requires --expect-current-manifest-sha256 only")
@@ -246,18 +274,21 @@ def main(argv=None):
                 if not args.expect_manifest_sha256:
                     parser.error("--generation requires --expect-manifest-sha256")
                 return _status(promote_generation(args.input,args.generation,
-                               args.expect_manifest_sha256,best_effort=args.best_effort))
+                               args.expect_manifest_sha256,best_effort=args.best_effort),diagnostic)
             if args.expect_manifest_sha256:
                 parser.error("an expected recovery digest requires --generation")
             _print({"candidates":inspect_recovery(args.input)})
             return 0
     except (IncompleteArchive,IncompleteProjection):
+        diagnostic("incomplete")
         print("Strict operation refused incomplete interpretation; use --best-effort only after review.",file=sys.stderr)
         return 3
     except KeyboardInterrupt:
+        diagnostic("cancelled")
         print("Cancelled. No unverified candidate will be promoted.",file=sys.stderr)
         return 130
-    except (OSError,ValueError,RuntimeError,TypeError,KeyError,OverflowError):
+    except (OSError,ValueError,RuntimeError,TypeError,KeyError,OverflowError) as error:
+        diagnostic(failure_code(error))
         print("Operation failed: access, compatibility, scope or integrity check. "
               "Check local paths, permissions, selected IDs, and verification status.",file=sys.stderr)
         return 1

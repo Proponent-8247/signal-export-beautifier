@@ -3,26 +3,23 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import suppress
+from contextlib import ExitStack, suppress
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import sys
+from time import monotonic
 import unicodedata
+from uuid import uuid4
 
 from .canonical import SourceChangedError
 from .derivative import _reject_source_ancestors
+from .diagnostics import FAILURES, PHASES, failure_code
 from .pathrules import portable_component
-from .private_workspace import SessionArchive
+from .private_workspace import PrivateDirectory, SessionArchive
 from .securefs import SecureRoot, preflight_destination
 from .version import APP_VERSION
-
-PHASES={
-    "inventory-frozen","previous-verified","candidate-created","objects-copied",
-    "records-indexed","records-written","source-reconciled","manifest-written",
-    "candidate-verified","pointer-staged","source-verified","projection-planned",
-    "derivative-staged","derivative-verified","reused-verified",
-}
 
 
 def _local_label(value, limit=120):
@@ -86,6 +83,10 @@ def _picker_new_path(parent, name):
 
 async def run_cli(args, progress, selection=None):
     """Use the installed CLI, no shell, no raw output in terminal diagnostics."""
+    args=list(args)
+    for flag in ("--progress","--troubleshoot"):
+        if flag not in args:
+            args.append(flag)
     process=await asyncio.create_subprocess_exec(sys.executable,"-I","-m",
         "signal_export_beautifier",*args,stdin=asyncio.subprocess.PIPE if selection is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,
@@ -96,6 +97,8 @@ async def run_cli(args, progress, selection=None):
             text=line.decode("utf-8","replace").strip()
             if text.startswith("Progress: ") and text[10:] in PHASES:
                 progress(text[10:])
+            elif text.startswith("Diagnostic: ") and text[12:] in FAILURES:
+                progress("diagnostic:"+text[12:])
 
     async def send_selection():
         if selection is None:
@@ -119,14 +122,16 @@ async def run_cli(args, progress, selection=None):
             await process.wait()
 
 
-def create_app():
+def create_app(trace=None, report_path=None, troubleshooting=False):
     # Keep the CLI and all core imports usable without the optional packages.
     from rich.text import Text
     from textual.app import App, ComposeResult
     from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
     from textual.screen import ModalScreen
-    from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, OptionList, Select, SelectionList, Static
+    from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, OptionList, ProgressBar, Select, SelectionList, Static
     from textual.widgets.option_list import Option
+
+    trace=trace or (lambda _: None)
 
     class PathPicker(ModalScreen):
         BINDINGS = [("escape", "cancel", "Cancel")]
@@ -137,6 +142,7 @@ def create_app():
         #picker-location { height: auto; }
         #picker-entries { height: 1fr; min-height: 4; }
         #picker-error { height: auto; min-height: 1; color: $warning; }
+        #picker-progress { height: 1; display: none; }
         .picker-note { height: auto; color: $text-muted; }
         .picker-buttons { height: auto; }
         .picker-buttons Button { width: 1fr; min-width: 0; margin: 0 1 0 0; }
@@ -167,6 +173,7 @@ def create_app():
                 else:
                     yield Input(placeholder="New folder name (optional)", id="picker-name")
                     yield Static("Use folder: select current folder. Use new name: choose a new child path (no writes yet).", classes="picker-note", markup=False)
+                yield ProgressBar(total=None,show_percentage=False,show_eta=False,id="picker-progress")
                 yield Static("", id="picker-error", markup=False)
                 with Horizontal(classes="picker-buttons"):
                     yield Button("Use folder", id="picker-use", variant="primary")
@@ -192,6 +199,7 @@ def create_app():
 
         def set_loading(self, loading):
             self.loading = loading
+            self.query_one("#picker-progress",ProgressBar).display=loading
             for button in self.query(Button):
                 button.disabled = button.id != "picker-cancel" and (
                     loading or (self.current is None and
@@ -204,6 +212,7 @@ def create_app():
             if self.loading or self.closing:
                 return
             self.set_loading(True)
+            trace("picker-start")
             self.query_one("#picker-cancel", Button).focus()
             self.navigation_worker = self.run_worker(
                 self.navigation(operation, *args), group="picker", exit_on_error=False)
@@ -211,21 +220,33 @@ def create_app():
         async def navigation(self, operation, *args):
             try:
                 await operation(*args)
-            except (OSError, ValueError, RuntimeError):
-                self.show_error("Cannot browse this location safely. Choose another local folder.")
+            except (OSError, ValueError, RuntimeError) as error:
+                code=failure_code(error)
+                trace("picker-failure="+code)
+                self.show_error(FAILURES[code])
             finally:
                 if not self.closing:
+                    trace("picker-finished")
                     self.set_loading(False)
                     self.query_one("#picker-entries", OptionList).focus()
 
         async def open_folder(self, path):
             self.show_error("Reading folder names ...")
+            trace("picker-read-start")
             try:
-                entries = await asyncio.to_thread(_picker_directory, path, self.source)
-            except (OSError, ValueError, SourceChangedError):
-                self.show_error("Cannot browse this folder safely. Choose another local folder.")
+                entries = await asyncio.wait_for(asyncio.to_thread(_picker_directory, path, self.source),30)
+            except TimeoutError:
+                # Stop this navigation; a blocked OS read may finish later.
+                trace("picker-failure=browse-timeout")
+                self.show_error(FAILURES["browse-timeout"])
+                raise
+            except (OSError, ValueError, SourceChangedError) as error:
+                code=failure_code(error)
+                trace("picker-failure="+code)
+                self.show_error(FAILURES[code])
                 return False
             self.show_entries(path, entries)
+            trace("picker-read-finished")
             self.show_error("")
             return True
 
@@ -263,13 +284,18 @@ def create_app():
                         if not self.source:
                             self.query_one("#picker-name", Input).value = path.name
                         return
+                    self.show_error("Cannot browse the entered path. Choose Home or Drives/Root.")
+                    return
                 if await self.open_folder(Path.home()):
                     return
+            except TimeoutError:
+                raise
             except (OSError, ValueError, RuntimeError):
                 pass
             await self.open_roots()
 
         def action_cancel(self):
+            trace("picker-cancelled")
             self.closing = True
             if self.navigation_worker is not None:
                 self.navigation_worker.cancel()
@@ -285,6 +311,7 @@ def create_app():
             kind, path = entry
             if kind == "source file":
                 self.closing = True
+                trace("picker-selected-source")
                 self.dismiss(str(path.parent))
             else:
                 self.navigate(self.open_folder, path)
@@ -299,6 +326,7 @@ def create_app():
                 self.show_error("Enter an unused, valid single folder name in a suitable parent.")
             else:
                 self.closing = True
+                trace("picker-selected-new-path")
                 self.dismiss(str(path))
 
         def on_button_pressed(self, event: Button.Pressed):
@@ -319,6 +347,7 @@ def create_app():
                     self.navigate(self.open_folder, self.current.parent)
             elif action == "picker-use" and self.current is not None:
                 self.closing = True
+                trace("picker-selected-folder")
                 self.dismiss(str(self.current))
             elif action == "picker-new" and self.current is not None and not self.source:
                 self.navigate(self.choose_new, self.current, self.query_one("#picker-name", Input).value)
@@ -342,6 +371,9 @@ def create_app():
         .path-row Button { width: 12; min-width: 0; margin: 0 0 0 1; }
         #chats { height: 9; border: solid $accent; }
         #status { height: auto; min-height: 3; padding: 0 1; border-top: solid $accent; }
+        #operation-progress { height: 1; display: none; }
+        #operation-detail { height: auto; display: none; padding: 0 1; }
+        #troubleshoot-note { height: auto; padding: 0 1; }
         """
         busy=False
         plan=None
@@ -354,6 +386,12 @@ def create_app():
             self.workflow="quick"
             self.quick_workspace=None
             self.quick_paths=None
+            self.operation_started=None
+            self.operation_name=""
+            self.operation_phase="launch-command"
+            self.operation_step=""
+            self.last_failure=None
+            self.last_heartbeat=0
 
         def compose(self) -> ComposeResult:
             yield Header()
@@ -418,6 +456,10 @@ def create_app():
                     yield Button("Export selected",id="export",variant="primary")
                     yield Button("Verify derivative",id="verify-view")
                 yield Static("Export: create the selected derivative. Verify: check integrity, not authorship. Recovery (archival mode): inspect generations without changing them.", classes="note", markup=False)
+            if troubleshooting:
+                yield Static("Troubleshooting on. Report: "+(repr(str(report_path)) if report_path else "unavailable; use startup diagnostics."),id="troubleshoot-note",markup=False)
+            yield Static("",id="operation-detail",markup=False)
+            yield ProgressBar(total=None,show_percentage=False,show_eta=False,id="operation-progress")
             yield Static("Ready. Quick: choose source and output, then Prepare. Archival: Plan first.",id="status",markup=False)
             yield Footer()
 
@@ -452,6 +494,46 @@ def create_app():
             for ident, tip in tips.items():
                 self.query_one("#"+ident).tooltip = tip
             self.update_workflow()
+            self.set_interval(0.5,self.refresh_progress)
+            trace("builder-ready")
+            trace(f"terminal={self.size.width}x{self.size.height}")
+
+        def refresh_progress(self):
+            detail=self.query_one("#operation-detail",Static)
+            bar=self.query_one("#operation-progress",ProgressBar)
+            detail.display=bar.display=self.busy
+            if not self.busy or self.operation_started is None:
+                return
+            seconds=int(monotonic()-self.operation_started)
+            detail.update(Text(f"{self.operation_name} {self.operation_step} | {PHASES[self.operation_phase]} | {seconds//60}:{seconds%60:02d} elapsed"))
+            if seconds>=self.last_heartbeat+15:
+                self.last_heartbeat=seconds
+                trace(f"heartbeat={self.operation_phase} elapsed={seconds}s")
+
+        def progress(self,event):
+            if event in PHASES:
+                self.operation_phase=event
+                trace("phase="+event)
+                self.status("Progress: "+event)
+                self.refresh_progress()
+            elif event.startswith("diagnostic:") and event[11:] in FAILURES:
+                self.last_failure=event[11:]
+                trace("failure="+self.last_failure)
+
+        def failure(self,error):
+            self.last_failure=failure_code(error)
+            trace("failure="+self.last_failure)
+
+        def explain_failure(self,default):
+            return default+(" "+FAILURES[self.last_failure] if self.last_failure else "")
+
+        async def execute_cli(self,args,selection=None):
+            self.last_failure=None
+            trace("command="+args[0])
+            self.progress("launch-command")
+            code,result=await run_cli(args,self.progress,selection)
+            trace("exit="+str(code))
+            return code,result
 
         def update_workflow(self):
             quick=self.workflow=="quick"
@@ -473,6 +555,7 @@ def create_app():
                 self.query_one("#workflow",Select).value=self.workflow
                 return
             self.workflow=event.value
+            trace("workflow="+self.workflow)
             self.plan=None
             self.listing=None
             self.query_one("#chats",SelectionList).clear_options()
@@ -499,6 +582,14 @@ def create_app():
 
         def start_operation(self,action,args,state,selection=None):
             self.busy=True
+            self.last_failure=None
+            self.operation_started=monotonic()
+            self.last_heartbeat=0
+            self.operation_name=action
+            self.operation_step=""
+            self.operation_phase="launch-command"
+            trace("operation="+action)
+            self.refresh_progress()
             self.query_one("#form").disabled=True
             self.status("Running "+action+" ...")
             self.run_worker(self.perform(action,args,state,selection),exclusive=True,exit_on_error=False)
@@ -647,10 +738,12 @@ def create_app():
                 return True
             self.listing=None
             self.query_one("#chats",SelectionList).clear_options()
+            self.progress("cleanup-workspace")
             try:
                 await asyncio.to_thread(self.quick_workspace.remove)
-            except (OSError, ValueError, RuntimeError):
-                self.status("Working copy cleanup refused or failed. Private files may remain at the displayed location.")
+            except (OSError, ValueError, RuntimeError) as error:
+                self.failure(error)
+                self.status(self.explain_failure("Working copy cleanup refused or failed. Private files may remain at the displayed location."))
                 return False
             self.quick_workspace=None
             self.quick_paths=None
@@ -661,6 +754,8 @@ def create_app():
             self.query_one("#chats",SelectionList).clear_options()
             source,view=map(Path,paths)
             best=["--best-effort"] if self.checked("best") else []
+            self.operation_step="(step 1/3: plan)"
+            self.progress("prepare-workspace")
             with SecureRoot(source) as original, SecureRoot(view.parent) as parent:
                 preflight_destination(original,view)
                 _reject_source_ancestors(parent)
@@ -670,16 +765,17 @@ def create_app():
                 self.quick_paths=paths
             self.update_workflow()
             archive=str(self.quick_workspace.archive)
-            progress=lambda phase:self.status("Progress: "+phase)
-            code,result=await run_cli(["plan","-i",str(source),"-o",archive],progress)
+            code,result=await self.execute_cli(["plan","-i",str(source),"-o",archive])
             if result is None or code not in {0,3} or (code==3 and not best):
                 raise ValueError("Plan refused or incomplete; review source and best-effort option.")
-            code,built=await run_cli(["build","-i",str(source),"-o",archive,
-                                     "--expect-source-sha256",result["source_sha256"],"--progress",*best],progress)
+            self.operation_step="(step 2/3: build)"
+            code,built=await self.execute_cli(["build","-i",str(source),"-o",archive,
+                                     "--expect-source-sha256",result["source_sha256"],"--progress",*best])
             if built is None or code not in {0,3}:
                 raise ValueError("Working archive build refused; review source, space and best-effort option.")
-            code,listed=await run_cli(["list","-i",archive,"--labels",
-                                      "--expect-manifest-sha256",built["manifest_sha256"]],progress)
+            self.operation_step="(step 3/3: load chats)"
+            code,listed=await self.execute_cli(["list","-i",archive,"--labels",
+                                      "--expect-manifest-sha256",built["manifest_sha256"]])
             if listed is None or code not in {0,3}:
                 raise ValueError("Working archive failed conversation loading.")
             self.load_listing(listed,archive,code)
@@ -689,9 +785,11 @@ def create_app():
                 if action=="prepare":
                     try:
                         await self.prepare_quick(state)
-                    except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+                    except (OSError,ValueError,KeyError,TypeError,RuntimeError) as error:
+                        if self.last_failure is None:
+                            self.failure(error)
                         if await self.cleanup_quick():
-                            self.status("Prepare refused or failed. Check disjoint paths, space, permissions and completeness. No output published.")
+                            self.status(self.explain_failure("Prepare refused or failed. No output published."))
                     return
                 if action in {"discard","quit"}:
                     if await self.cleanup_quick():
@@ -699,9 +797,9 @@ def create_app():
                         if action=="quit":
                             self.exit()
                     return
-                code,result=await run_cli(args,lambda phase:self.status("Progress: "+phase),selection)
+                code,result=await self.execute_cli(args,selection)
                 if code not in {0,3} or result is None:
-                    self.status("Operation refused or failed. Check paths, permissions, selection and integrity. Exit "+str(code)+".")
+                    self.status(self.explain_failure("Operation refused or failed. Exit "+str(code)+"."))
                     return
                 if action=="plan":
                     self.plan=(*state,result["source_sha256"],code==3)
@@ -726,10 +824,13 @@ def create_app():
                         self.plan=None
                     self.status(("INCOMPLETE: " if code==3 else "Verified: ")+action+
                                 (". Load conversations next." if action=="build" else "."))
-            except (OSError,ValueError,KeyError,TypeError,RuntimeError):
-                self.status("Operation failed. No raw diagnostics displayed; use the local CLI to inspect status.")
+            except (OSError,ValueError,KeyError,TypeError,RuntimeError) as error:
+                self.failure(error)
+                self.status(self.explain_failure("Operation failed."))
             finally:
+                trace("operation-finished="+action)
                 self.busy=False
+                self.refresh_progress()
                 self.query_one("#form").disabled=False
                 self.update_workflow()
 
@@ -739,15 +840,56 @@ def create_app():
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version',action='version',version=APP_VERSION)
-    parser.parse_args()
-    try:
-        app=create_app()
-    except ModuleNotFoundError as error:
-        if error.name not in {"textual","rich"}:
-            raise
-        print("Optional terminal builder not installed. Run python init_env.py (without --cli-only) in a fresh environment.",file=sys.stderr)
-        return 2
-    app.run()
+    parser.add_argument("-troubleshoot","--troubleshoot",action="store_true",
+                        help="Save a private, non-sensitive diagnostic report in the local environment")
+    args=parser.parse_args()
+    report_path=None
+    report_failed=False
+    stream=None
+    with ExitStack() as resources:
+        if args.troubleshoot:
+            try:
+                if sys.prefix==sys.base_prefix:
+                    raise ValueError("local initialized environment required")
+                with SecureRoot(Path(sys.prefix)) as parent:
+                    _reject_source_ancestors(parent)
+                    directory=resources.enter_context(PrivateDirectory.create(parent,"seb-diagnostics-"+uuid4().hex))
+                stream=resources.enter_context(directory.create_file("report.log"))
+                report_path=directory.path/"report.log"
+            except (OSError,ValueError,RuntimeError):
+                resources.close()
+                stream=None
+                print("Diagnostic report could not be created in the local environment.",file=sys.stderr)
+        def trace(event):
+            nonlocal report_failed
+            if stream is not None and not report_failed:
+                try:
+                    stamp=datetime.now(timezone.utc).isoformat(timespec="seconds")
+                    stream.write((stamp+" "+event+"\n").encode("utf-8"))
+                    stream.flush()
+                except OSError:
+                    report_failed=True
+        if args.troubleshoot:
+            trace("application="+APP_VERSION)
+            trace(f"python={sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro} platform={sys.platform}")
+        try:
+            app=create_app(trace=trace,report_path=report_path,troubleshooting=args.troubleshoot)
+        except ModuleNotFoundError as error:
+            if error.name not in {"textual","rich"}:
+                raise
+            trace("builder-import-failed")
+            print("Optional terminal builder not installed. Run python init_env.py (without --cli-only) in a fresh environment.",file=sys.stderr)
+            return 2
+        try:
+            app.run()
+        finally:
+            trace("session-ended")
+            if report_path is not None:
+                try:
+                    resources.close()
+                except (OSError,ValueError,RuntimeError):
+                    report_failed=True
+                print("Diagnostic report"+(" (may be incomplete)" if report_failed else "")+": "+str(report_path))
     return 0
 
 

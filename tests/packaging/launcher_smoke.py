@@ -12,10 +12,10 @@ ROOT=Path(__file__).resolve().parents[2]
 VERSION=tomllib.loads((ROOT/"pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 
-def start(target,env=None):
+def start(target,env=None,troubleshoot=False):
     prefix=["cmd.exe","/d","/c","start.cmd"] if os.name=="nt" else ["sh","start.sh"]
     # Relative wrapper path is safe even if the checkout is under a directory with spaces.
-    return subprocess.run([*prefix,"--env-dir",str(target),"--check"],cwd=ROOT,
+    return subprocess.run([*prefix,"--env-dir",str(target),"--check",*(["-troubleshoot"] if troubleshoot else [])],cwd=ROOT,
                           capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=240,env=env)
 
 
@@ -50,6 +50,12 @@ def main():
     assert "Initializing local environment" not in result.stdout
     assert "v"+VERSION in result.stdout
     assert marker.read_bytes()==original
+    result=start(target,troubleshoot=True)
+    require(result,True)
+    assert "Diagnostic: CPython " in result.stdout
+    assert "Startup: check-builder-import" in result.stdout
+    assert "Diagnostic: builder-exit=0" in result.stdout
+    assert marker.read_bytes()==original
     # Reject broken imports even when distribution metadata and marker survive.
     py=target/("Scripts/python.exe" if os.name=="nt" else "bin/python")
     actual=subprocess.check_output([str(py),"-I","-c","import sys; print('.'.join(map(str,sys.version_info[:2])))"],text=True).strip()
@@ -82,8 +88,9 @@ def main():
     altered=json.dumps(stale).encode("utf-8")
     try:
         marker.write_bytes(altered)
-        result=start(target)
+        result=start(target,troubleshoot=True)
         require(result,False)
+        assert "reason=stale-environment" in result.stderr
         assert marker.read_bytes()==altered
         assert "no changes made" in result.stderr
     finally:

@@ -45,14 +45,16 @@ def existing_environment(target,config):
         raise ValueError("Environment does not match current source and dependency locks")
 
 
-def check_installed(python,config):
+def check_installed(python,config,stage=lambda _: None):
     # Local metadata only; no network or dependency resolution on a normal launch.
     code=("import importlib.metadata as m,json,sys;"
           "expected=json.loads(sys.argv[1]);"
           "assert sys.prefix!=sys.base_prefix;"
           "assert all(m.version(k)==v for k,v in expected.items()),'installed versions differ'")
+    stage("check-installed-versions")
     subprocess.run([str(python),"-I","-c",code,json.dumps(config["versions"])],check=True)
     if not config["cli_only"]:
+        stage("check-builder-import")
         subprocess.run([str(python),"-I","-c","from signal_export_beautifier.tui import create_app; create_app()"],check=True)
 
 
@@ -62,27 +64,56 @@ def main():
     parser.add_argument("--cli-only",action="store_true",help="Initialize the core CLI only")
     parser.add_argument("--launch",action="store_true",help="Initialize if needed, then start the terminal builder")
     parser.add_argument("--check",action="store_true",help="With --launch, validate the environment and print the builder version without opening the TUI")
+    parser.add_argument("-troubleshoot","--troubleshoot",action="store_true",help="Show startup diagnostics and save a private builder diagnostic report")
     args=parser.parse_args()
     if args.launch and args.cli_only or args.check and not args.launch:
         parser.error("--launch requires the builder environment; --check requires --launch")
     if sys.implementation.name!="cpython" or sys.version_info[:2]<(3,11) or sys.platform not in {"linux","win32"}:
         parser.error("CPython 3.11 or newer on Linux or Windows is required")
-    target=args.env_dir.expanduser().absolute()
-    python=target/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+    current_stage="startup"
+    def stage(name):
+        nonlocal current_stage
+        current_stage=name
+        print("Startup: "+name,flush=True)
+    def failure(error):
+        if args.troubleshoot:
+            known={
+                "Not an ordinary environment directory":"not-ordinary-directory",
+                "Unrecognized environment":"unrecognized-environment",
+                "Environment does not match current source and dependency locks":"stale-environment",
+            }
+            reason=known.get(error.args[0],"") if error.args and isinstance(error.args[0],str) else ""
+            if not reason:
+                reason=("subprocess-failed" if isinstance(error,subprocess.CalledProcessError)
+                        else "permission-denied" if isinstance(error,PermissionError)
+                        else "filesystem-error" if isinstance(error,OSError)
+                        else "invalid-environment")
+            print("Diagnostic: startup-stage="+current_stage+" reason="+reason,file=sys.stderr,flush=True)
+    if args.troubleshoot:
+        print(f"Diagnostic: CPython {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro} platform={sys.platform}",flush=True)
     try:
+        stage("validate-environment-path")
+        target=args.env_dir.expanduser().absolute()
+        python=target/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+        stage("check-source-and-locks")
         config=configuration(args.cli_only)
+        if args.troubleshoot:
+            print("Diagnostic: application="+config["versions"]["signal-export-beautifier"],flush=True)
         if os.path.lexists(target):
             if not args.launch:
                 parser.error("Environment path already exists; choose a new directory")
             try:
+                stage("validate-existing-environment")
                 existing_environment(target,config)
-                check_installed(python,config)
-            except (OSError,ValueError,subprocess.CalledProcessError):
+                check_installed(python,config,stage)
+            except (OSError,ValueError,subprocess.CalledProcessError) as error:
+                failure(error)
                 print("Existing environment is unrecognized, stale or incomplete. Choose a fresh --env-dir; no changes made.",file=sys.stderr)
                 return 1
             print("Using initialized local environment.",flush=True)
         else:
             print("Initializing local environment (first run may need network access).",flush=True)
+            stage("create-local-venv")
             target.mkdir(mode=0o700,parents=False,exist_ok=False)
             venv.EnvBuilder(with_pip=True).create(target)
             def pip(*values):
@@ -91,21 +122,29 @@ def main():
             locks=["-r",str(ROOT/"requirements-build.lock")]
             if not args.cli_only:
                 locks+=["-r",str(ROOT/"requirements-tui.lock")]
+            stage("install-locked-dependencies")
             pip("install","--no-input","--index-url","https://pypi.org/simple","--require-hashes",
                 "--only-binary=:all:","--force-reinstall",*locks)
+            stage("install-local-application")
             pip("install","--no-input","--no-index","--no-build-isolation","--no-deps",str(ROOT))
+            stage("check-dependencies")
             pip("check")
-            check_installed(python,config)
+            check_installed(python,config,stage)
             subprocess.run([str(python),"-I","-m","signal_export_beautifier","--version"],check=True)
             with (target/MARKER).open("x",encoding="utf-8") as stream:
                 json.dump(config,stream,sort_keys=True)
         if args.launch:
-            return subprocess.call([str(python),"-I","-m","signal_export_beautifier.tui",
-                                    *(["--version"] if args.check else [])])
+            stage("launch-builder" if not args.check else "check-builder-version")
+            code=subprocess.call([str(python),"-I","-m","signal_export_beautifier.tui",
+                                  *(["--version"] if args.check else ["--troubleshoot"] if args.troubleshoot else [])])
+            if args.troubleshoot:
+                print("Diagnostic: builder-exit="+str(code),flush=True)
+            return code
         module="signal_export_beautifier" if args.cli_only else "signal_export_beautifier.tui"
         print(f'Initialized. Launch: "{python}" -m {module}')
         return 0
-    except (OSError,subprocess.CalledProcessError,ValueError):
+    except (OSError,subprocess.CalledProcessError,ValueError,RuntimeError) as error:
+        failure(error)
         print("Initialization failed. No existing environment was replaced; choose a new path for retry.",file=sys.stderr)
         return 1
 

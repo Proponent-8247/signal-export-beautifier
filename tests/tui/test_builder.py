@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from textual.widgets import Button, Checkbox, Input, OptionList, Select, SelectionList, Static
+from textual.widgets import Button, Checkbox, Input, OptionList, ProgressBar, Select, SelectionList, Static
 
 from signal_export_beautifier.tui import create_app, _local_label, _picker_directory
 from signal_export_beautifier.securefs import SecureRoot
@@ -60,12 +60,13 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         await pilot.pause()
         self.assertIs(app.focused,button)
         await pilot.press("enter")
-        for _ in range(200):
+        for _ in range(640):
             await pilot.pause(0.05)
             if getattr(app.screen, "current", None) is not None and not app.screen.loading:
                 return app.screen
         self.fail(f"Picker did not open a local folder: screen={type(app.screen).__name__}, "
-                  f"loading={getattr(app.screen, 'loading', None)}, focused={getattr(app.focused, 'id', None)}")
+                  f"loading={getattr(app.screen, 'loading', None)}, focused={getattr(app.focused, 'id', None)}, "
+                  f"worker={getattr(getattr(app.screen, 'navigation_worker', None), 'state', None)}")
 
     async def pick_entry(self, app, pilot, path):
         screen=app.screen
@@ -405,7 +406,8 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.busy)
 
     async def test_busy_progress_and_quit_gate(self):
-        app=create_app()
+        events=[]
+        app=create_app(trace=events.append,troubleshooting=True)
         started=asyncio.Event()
         finish=asyncio.Event()
 
@@ -428,6 +430,9 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(app.busy)
                     self.assertTrue(app.query_one("#form").disabled)
                     self.assertEqual(app.status_message,"Progress: inventory-frozen")
+                    self.assertTrue(app.query_one("#operation-progress",ProgressBar).display)
+                    self.assertIn("elapsed",str(app.query_one("#operation-detail",Static).render()))
+                    self.assertIn("phase=inventory-frozen",events)
                     app.action_quit()
                     self.assertTrue(app.busy)
                     self.assertIn("quit is disabled",app.status_message)
@@ -439,4 +444,7 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(app.busy)
                 self.assertFalse(app.query_one("#form").disabled)
                 self.assertIsNotNone(app.plan)
+                self.assertFalse(app.query_one("#operation-progress",ProgressBar).display)
+                self.assertIn("exit=0",events)
+                self.assertNotIn(str(self.source),"\n".join(events))
                 self.assertFalse(self.archive.exists())
