@@ -15,19 +15,40 @@
 <div class="layout">
 <aside aria-label="Conversations"><h2>Conversations</h2><label for="conversation">Select conversation</label><select id="conversation"></select><p id="summary"></p></aside>
 <main>
+<nav class="view-nav" aria-label="Archive views">
+<button id="show-messages" type="button" aria-pressed="true" aria-controls="message-panel">Messages</button>
+<button id="show-attachments" type="button" aria-pressed="false" aria-controls="attachment-panel">Media &amp; attachments</button>
+<label>Time zone<input id="zone" value="UTC" autocomplete="off"></label>
+</nav>
+<section id="message-panel" aria-label="Message history">
 <section class="filters" aria-label="Message filters">
 <label>Search messages<input id="query" type="search" placeholder="Text, reactions, polls, quotes"></label>
 <label>Sender<select id="sender"></select></label>
 <label>Content<select id="kind"><option value="">All messages</option><option value="calls">Calls</option><option value="media">Media</option><option value="polls">Polls</option><option value="events">System events</option><option value="revisions">Revisions</option><option value="reactions">Reactions</option></select></label>
 <label>From date<input id="from-date" type="date"></label>
 <label>Through date<input id="to-date" type="date"></label>
-<label>Time zone<input id="zone" value="UTC" autocomplete="off"></label>
 <button id="apply" type="button">Apply filters</button>
 <button id="clear" type="button">Clear filters</button>
 </section>
 <p id="results" role="status" aria-live="polite"></p>
 <nav aria-label="Message pages"><button id="previous" type="button">Previous</button><label>Page <input id="page" type="number" min="1" value="1"></label><button id="go" type="button">Go</button><button id="next" type="button">Next</button></nav>
 <section id="messages" aria-label="Messages" tabindex="-1"></section>
+</section>
+<section id="attachment-panel" aria-label="Media and attachments" hidden>
+<h2>Media &amp; attachments</h2>
+<p id="attachment-notice"></p>
+<label>Attachment type<select id="attachment-type">
+<option value="">All attachments</option>
+<option value="img">Images</option>
+<option value="video">Video</option>
+<option value="audio">Audio</option>
+<option value="file">Other files (download only)</option>
+<option value="unavailable">Excluded or unavailable</option>
+</select></label>
+<p id="attachment-results" role="status" aria-live="polite"></p>
+<nav aria-label="Attachment pages"><button id="attachment-previous" type="button">Previous</button><label>Page <input id="attachment-page" type="number" min="1" value="1"></label><button id="attachment-go" type="button">Go</button><button id="attachment-next" type="button">Next</button></nav>
+<section id="attachments" aria-label="Attachment results" class="attachment-list"></section>
+</section>
 </main>
 </div>
 </body>

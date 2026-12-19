@@ -11,6 +11,8 @@ on:
       - 'requirements-build.lock'
       - 'requirements-tui.lock'
       - 'init_env.py'
+      - 'start.sh'
+      - 'start.cmd'
       - 'tests/tui/**'
       - 'tests/packaging/**'
       - 'tests/canonical/test_package_boundary.py'

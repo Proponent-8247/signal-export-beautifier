@@ -3,7 +3,7 @@
   const view = window.SEB_VIEW;
   const index = window.SEB_SEARCH;
   const el = id => document.getElementById(id);
-  const rows = el("messages");
+  const rows = el("messages"), attachments = el("attachments");
   const pageSize = 100;
   const recipients = new Map(view.recipients.map(r => [r.id, r.label]));
   const location = new Map();
@@ -11,9 +11,11 @@
     location.set(row.id,row);
     for(const id of row.revision_ids)location.set(id,row);
   }
+  const conversations = new Map(view.conversations.map(c => [c.id,c.title]));
   const cache = new Map();
   let loadQueue = Promise.resolve();
   let matches = [], page = 0, epoch = 0, formatter, dayFormatter, closeHistory = null, closePreview = null;
+  let activeView="messages", galleryGroups=[], galleryTotal=0, galleryPage=0, galleryReady=false;
   const text = (tag, value, cls) => {
     const node = document.createElement(tag);
     node.textContent = value == null ? "" : String(value);
@@ -123,6 +125,131 @@
       const tag=previewTags.get(blob.signature);
       if(tag)preview(parent,attachment,link.getAttribute("href"),tag);
     } else parent.append(text("p",attachment.label+" — "+attachment.state,"time"));
+  }
+  function attachmentKind(a) {
+    if(a.state!=="resolved"||!a.blob)return "unavailable";
+    return previewTags.get(a.blob.signature)||"file";
+  }
+  function* attachmentEntries(root,kind) {
+    const pending=[root];
+    while(pending.length) {
+      const message=pending.pop();
+      for(const attachment of message.attachments)
+        if(!kind||attachmentKind(attachment)===kind)yield {message,attachment};
+      for(let i=message.revisions.length-1;i>=0;i--)pending.push(message.revisions[i]);
+    }
+  }
+  function attachmentCard(entry,parent) {
+    const {message:m,attachment:a}=entry;
+    const card=text("article","","attachment-card");
+    card.append(text("h3",a.label),
+      text("p",conversations.get(parent.conversation_id)||"Unknown conversation","sender"),
+      text("p",sender(m.author_id)+" · "+stamp(m.sent),"time"));
+    if(m.id!==parent.id)card.append(text("p","From revision history","variant"));
+    if(a.state==="resolved"&&a.blob)card.append(text("p",a.blob.signature+" · "+a.blob.size+" bytes","variant"));
+    download(card,a);
+    const button=text("button","Jump to message");button.type="button";
+    button.addEventListener("click",()=>jump(m.id));
+    card.append(button);
+    return card;
+  }
+  function galleryNav() {
+    const pages=Math.max(1,Math.ceil(galleryTotal/pageSize));
+    el("attachment-previous").disabled=!galleryReady||galleryPage===0;
+    el("attachment-next").disabled=!galleryReady||galleryPage+1>=pages;
+    el("attachment-go").disabled=!galleryReady;
+    el("attachment-page").disabled=!galleryReady;
+    el("attachment-page").max=pages;
+    el("attachment-page").value=galleryPage+1;
+    if(galleryReady)el("attachment-results").textContent=galleryTotal+" matching attachments · Page "+(galleryPage+1)+" of "+pages;
+  }
+  async function renderGallery() {
+    const token=++epoch;
+    if(closePreview)closePreview();
+    attachments.replaceChildren();
+    galleryNav();
+    const first=galleryPage*pageSize,last=Math.min(first+pageSize,galleryTotal);
+    const kind=el("attachment-type").value;
+    const fragment=document.createDocumentFragment();
+    try {
+      for(const group of galleryGroups) {
+        if(group.start+group.count<=first)continue;
+        if(group.start>=last)break;
+        const values=await chunk(group.row.chunk);
+        if(token!==epoch)return;
+        const root=values[group.row.slot];
+        if(!root||root.id!==group.row.id)throw Error("Index mismatch");
+        let offset=group.start;
+        for(const entry of attachmentEntries(root,kind)) {
+          if(offset>=last)break;
+          if(offset>=first)fragment.append(attachmentCard(entry,group.row));
+          offset++;
+        }
+      }
+      if(token!==epoch)return;
+      if(fragment.childElementCount!==last-first)throw Error("Attachment count mismatch");
+      if(!galleryTotal)fragment.append(text("p","No attachments match this selection."));
+      attachments.replaceChildren(fragment);
+    } catch(error) {
+      if(token===epoch)attachments.replaceChildren(text("p","Unable to load a verified attachment page.","warning"));
+    }
+  }
+  async function scanGallery() {
+    const token=++epoch;
+    if(closePreview)closePreview();
+    galleryReady=false;galleryGroups=[];galleryTotal=0;galleryPage=0;
+    attachments.replaceChildren();galleryNav();
+    el("attachment-results").textContent="Indexing scoped attachment references…";
+    const chat=el("conversation").value,kind=el("attachment-type").value;
+    const groups=[];
+    let total=0,processed=0,lastChunk=-1;
+    try {
+      // Keep only parent index rows and counts, not decoded attachment bytes or full messages.
+      for(const row of index) {
+        if(token!==epoch)return;
+        if((chat&&row.conversation_id!==chat)||!row.kinds.includes("media"))continue;
+        if(row.chunk!==lastChunk) {
+          lastChunk=row.chunk;
+          await new Promise(resolve=>setTimeout(resolve,0));
+          if(token!==epoch)return;
+        }
+        const values=await chunk(row.chunk);
+        if(token!==epoch)return;
+        const root=values[row.slot];
+        if(!root||root.id!==row.id)throw Error("Index mismatch");
+        let count=0;
+        for(const entry of attachmentEntries(root,kind))count++;
+        if(count){groups.push({row,start:total,count});total+=count;}
+        if(++processed%256===0)el("attachment-results").textContent="Indexed "+processed+" attachment-bearing messages…";
+      }
+      if(token!==epoch)return;
+      galleryGroups=groups;galleryTotal=total;galleryReady=true;
+      renderGallery();
+    } catch(error) {
+      if(token===epoch) {
+        galleryReady=false;galleryGroups=[];galleryTotal=0;galleryNav();
+        el("attachment-results").textContent="Attachment index could not be loaded.";
+        attachments.replaceChildren(text("p","Unable to enumerate all verified attachment references.","warning"));
+      }
+    }
+  }
+  function showView(name,refresh=true) {
+    if(activeView!==name) {
+      ++epoch;
+      if(closePreview)closePreview();
+      if(closeHistory)closeHistory();
+      rows.replaceChildren();attachments.replaceChildren();
+      galleryGroups=[];galleryReady=false;
+      activeView=name;
+      el("message-panel").hidden=name!=="messages";
+      el("attachment-panel").hidden=name!=="attachments";
+      el("show-messages").setAttribute("aria-pressed",String(name==="messages"));
+      el("show-attachments").setAttribute("aria-pressed",String(name==="attachments"));
+    }
+    if(refresh) {
+      if(name==="messages")filters();
+      else scanGallery();
+    }
   }
   function revisionOrder(root) {
     const ordered=[], pending=[];
@@ -283,6 +410,7 @@
   }
   function jump(id) {
     const target=location.get(id);if(!target)return;
+    showView("messages",false);
     el("conversation").value=target.conversation_id;
     for(const id of ["query","sender","from-date","to-date","kind"])el(id).value="";
     filters(true,id);
@@ -295,7 +423,25 @@
   el("summary").textContent=view.header.message_count+" messages · "+view.conversations.length+" conversations";
   el("apply").addEventListener("click",()=>filters());
   el("clear").addEventListener("click",()=>{for(const id of ["query","sender","from-date","to-date","kind"])el(id).value="";filters();});
-  el("conversation").addEventListener("change",()=>filters());
+  el("conversation").addEventListener("change",()=>activeView==="messages"?filters():scanGallery());
+  el("show-messages").addEventListener("click",()=>showView("messages"));
+  el("show-attachments").addEventListener("click",()=>showView("attachments"));
+  el("attachment-type").addEventListener("change",()=>scanGallery());
+  el("attachment-previous").addEventListener("click",()=>{if(galleryReady&&galleryPage>0){galleryPage--;renderGallery();}});
+  el("attachment-next").addEventListener("click",()=>{if(galleryReady&&(galleryPage+1)*pageSize<galleryTotal){galleryPage++;renderGallery();}});
+  el("attachment-go").addEventListener("click",()=>{
+    const value=Number(el("attachment-page").value);
+    if(galleryReady&&Number.isInteger(value)&&value>=1&&value<=Math.max(1,Math.ceil(galleryTotal/pageSize))){galleryPage=value-1;renderGallery();}
+  });
+  el("zone").addEventListener("change",()=>{
+    if(activeView!=="attachments")return;
+    try{setZone();el("zone").setCustomValidity("");if(galleryReady)renderGallery();}
+    catch(error){el("zone").setCustomValidity("Use a valid IANA time zone");el("zone").reportValidity();}
+  });
+  el("attachment-notice").textContent=(view.header.media_included?
+    "Only attachments in this scoped export are shown. Preview or download explicitly.":
+    "Media was not included in this export. Attachment references are listed; no media bytes are available.");
+
   el("query").addEventListener("keydown",event=>{if(event.key==="Enter")filters();});
   el("previous").addEventListener("click",()=>{if(page>0){page--;render();}});
   el("next").addEventListener("click",()=>{if((page+1)*pageSize<matches.length){page++;render();}});

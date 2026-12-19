@@ -6,7 +6,19 @@ A local, offline viewer and preservation tool for existing Signal Desktop export
 
 ## Installation
 
-CPython 3.11–3.14 on Linux or Windows. No third-party packages for the archival engine or noninteractive CLI, and no Node.js. The optional Textual builder replaces the legacy interactive prompts; the unsafe legacy renderer is not included. Initialize a fresh isolated environment from this checkout (includes the optional terminal builder by default):
+CPython 3.11–3.14 on Linux or Windows. No third-party packages for the archival engine or noninteractive CLI, and no Node.js. The optional Textual builder replaces the legacy interactive prompts; the unsafe legacy renderer is not included. Start the builder directly from the checkout. On first launch, a local isolated environment is initialized; subsequent launches use it without network access or package installation.
+
+**Windows:** double-click `start.cmd`, or run `.\start.cmd` in PowerShell or Command Prompt.
+
+**Linux:**
+
+```sh
+./start.sh
+```
+
+Use `sh start.sh` if executable permissions were not retained when extracting a source distribution. Python must already be installed (including the venv module on Linux). An environment that is stale, incomplete, or not initialized by this script is refused without changing it; launch with `--env-dir .venv-new` to create a fresh one. `--check` checks the launcher without entering the interactive screen.
+
+For an initialization-only workflow (includes the optional terminal builder by default):
 
 ```sh
 python init_env.py
@@ -42,7 +54,7 @@ Derivatives are published to a new directory; an existing destination is refused
 
 Strict mode refuses incomplete interpretation. Explicit `--best-effort` permits a marked incomplete generation or derivative after review and returns exit status 3. Unknown source variants are retained in the private raw objects, not silently converted to supported messages.
 
-The offline viewer offers conversation, sender, local date range and content-type filters, plus exact text search across all pages. Search includes supported displayed text, revision and quote text, reactions, poll options/voters and event labels; it is not a search of the complete private metadata or attachment contents. A single matching parent message may contain multiple matching revisions. Revision histories are paged, including nested revisions; only one history is open at a time. Quote and event jumps reveal the exact included revision on its history page. Time-zone display includes the year, milliseconds, and zone offset or abbreviation; input timestamps remain unchanged. Calls and media filters show corresponding messages. Opted-in media keeps its original digest-addressed `.bin` download; supported raster images, audio and video have a user-activated inline preview with native browser decoding and controls. Only one preview is active at a time, with no autoplay. Preview eligibility uses observed byte signatures, not supplied filenames or MIME claims. Unsupported types, including HTML, SVG, PDF and unknown files, remain download-only. If a supported container cannot be decoded, the download remains available. Hash and signature checks do not establish malware-free content; keep the browser patched.
+The offline viewer offers conversation, sender, local date range and content-type filters, plus exact text search across all pages. Search includes supported displayed text, revision and quote text, reactions, poll options/voters and event labels; it is not a search of the complete private metadata or attachment contents. A single matching parent message may contain multiple matching revisions. Revision histories are paged, including nested revisions; only one history is open at a time. Quote and event jumps reveal the exact included revision on its history page. Time-zone display includes the year, milliseconds, and zone offset or abbreviation; input timestamps remain unchanged. Calls and media filters show corresponding messages. The separate Media & attachments tab lists every attachment reference in the selected conversation or across all exported conversations, including eligible nested revisions. It has its own type filter, exact count, 100-reference pages, and jumps to the originating message or revision. It does not inherit message search filters or expose unselected source data. Repeated attachment references are shown in context; storage remains deduplicated. Excluded/unavailable references have no download or preview. Opted-in media keeps its original digest-addressed `.bin` download; supported raster images, audio and video have a user-activated inline preview with native browser decoding and controls. Only one preview is active at a time, with no autoplay. Preview eligibility uses observed byte signatures, not supplied filenames or MIME claims. Unsupported types, including HTML, SVG, PDF and unknown files, remain download-only. If a supported container cannot be decoded, the download remains available. Hash and signature checks do not establish malware-free content; keep the browser patched.
 
 Preview archive and derivative formats are version-bound; keep the original export and rebuild into a new disjoint destination when the application version changes. An earlier preview is not silently migrated. The build flag `--reuse-verified` may reuse an existing verified matching generation; changed inputs or incompatible versions cannot use that shortcut.
 

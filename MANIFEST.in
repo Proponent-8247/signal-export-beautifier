@@ -1,4 +1,4 @@
-include LICENSE README.md pyproject.toml signal-export-beautifier.py MANIFEST.in requirements-build.lock requirements-tui.lock init_env.py
+include LICENSE README.md pyproject.toml signal-export-beautifier.py MANIFEST.in requirements-build.lock requirements-tui.lock init_env.py start.sh start.cmd
 recursive-include src/signal_export_beautifier *.py
 recursive-include src/signal_export_beautifier/resources/scoped *.html *.css *.js
 prune tests

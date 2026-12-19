@@ -28,7 +28,7 @@ from test_package_boundary import EXPECTED_MODULES, EXPECTED_RESOURCES
 
 PRODUCT = set(EXPECTED_MODULES+EXPECTED_RESOURCES)
 TOP = {"LICENSE","README.md","pyproject.toml","MANIFEST.in",
-       "signal-export-beautifier.py","requirements-build.lock","requirements-tui.lock","init_env.py"}
+       "signal-export-beautifier.py","requirements-build.lock","requirements-tui.lock","init_env.py","start.sh","start.cmd"}
 EGG = {"PKG-INFO","SOURCES.txt","dependency_links.txt","entry_points.txt","top_level.txt","requires.txt"}
 DIST = {"METADATA","WHEEL","RECORD","entry_points.txt","top_level.txt","licenses/LICENSE"}
 PROJECT = tomllib.loads((ROOT/"pyproject.toml").read_text(encoding="utf-8"))["project"]
