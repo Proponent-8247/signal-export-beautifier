@@ -61,6 +61,24 @@ class DomainCoverageTests(unittest.TestCase):
         _, records = scan(b"".join(LINES[:3]) + frame(item))
         self.assertEqual(records[-1].disposition, "malformed")
 
+    def test_recognized_nested_fields_do_not_bypass_validation(self):
+        item=msg("123","text")
+        item["chatItem"]["standardMessage"]["attachments"]=[{"pointer":{"width":"invalid"}}]
+        _,records=scan(b"".join(LINES[:3])+frame(item))
+        self.assertEqual(records[-1].disposition,"malformed")
+        item["chatItem"]["standardMessage"]["attachments"]=[{"pointer":{},"wasDownloaded":"false"}]
+        _,records=scan(b"".join(LINES[:3])+frame(item))
+        self.assertEqual(records[-1].disposition,"malformed")
+        _,records=scan(b"".join(LINES[:3])+frame({"recipient":{"id":"9","contact":{"visibility":"FUTURE_UNKNOWN"}}}))
+        self.assertEqual(records[-1].disposition,"unsupported")
+        self.assertIn("unsupported-enum-value",records[-1].diagnostics)
+        item=msg("123","text",outgoing={"sendStatus":[{"recipientId":"1","timestamp":"1",
+                                                      "delivered":{"sealedSender":"false"}}]})
+        _,records=scan(b"".join(LINES[:3])+frame(item))
+        self.assertEqual(records[-1].disposition,"malformed")
+        _,records=scan(frame({"version":"1","currentAppVersion":[]}))
+        self.assertEqual(records[-1].disposition,"malformed")
+
     def test_path_hash_and_unbounded_utf16_ranges_are_preserved(self):
         body="C:\\synthetic\\test.bin\r\n"+("a"*64)+"\r\n  "+("\U0001f600"*400)+"\n"
         item=msg("123",body)

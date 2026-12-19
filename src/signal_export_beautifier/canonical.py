@@ -230,6 +230,15 @@ def _attachment(pointer: Any, entity_id: str, diagnostics: set[str],
     _fields(locator, {"key", "plaintextHash", "encryptedDigest", "size", "transitCdnKey",
                       "transitCdnNumber", "transitTierUploadTimestamp", "mediaTierCdnNumber",
                       "localKey"}, diagnostics)
+    _typed_fields(obj, {"incrementalMac": "string", "incrementalMacChunkSize": "uint32",
+                        "width": "uint32", "height": "uint32", "caption": "string",
+                        "blurHash": "string", "audioWaveform": "string",
+                        "audioDurationSeconds": "number"}, diagnostics)
+    _typed_fields(locator, {"key": "string", "localKey": "string", "transitCdnKey": "string",
+                            "transitCdnNumber": "uint32", "transitTierUploadTimestamp": "uint64",
+                            "mediaTierCdnNumber": "uint32"}, diagnostics)
+    if wrapper is not None:
+        _typed_fields(wrapper, {"wasDownloaded": "bool", "clientUuid": "string", "flag": "enum"}, diagnostics)
     size = locator.get("size")
     if "size" in locator and (type(size) is not int or not 0 <= size <= 2**32-1):
         raise InvalidRecord("invalid-attachment-size")
@@ -300,9 +309,12 @@ def _quote(value: Any, owner: str, namespace: str, diagnostics: set[str]) -> dic
             wrapper = _object(item["thumbnail"])
             thumbnail = _attachment(wrapper.get("pointer"), f"{owner}:quote-thumbnail:{i}",
                                     diagnostics, wrapper)
+        _fields(item, {"fileName", "contentType", "thumbnail"}, diagnostics)
         attachments.append({"name": _optional_string(item, "fileName"),
                             "mime": _optional_string(item, "contentType"),
                             "thumbnail": thumbnail})
+    _typed_fields(obj, {"type": "enum"}, diagnostics)
+    _enum_value(obj.get("type"), ("UNKNOWN", "NORMAL", "GIFT_BADGE", "VIEW_ONCE", "POLL"), diagnostics)
     return {"entity_id": f"{owner}:quote:0", "author_id": author,
             "author_ref": f"{namespace}:recipient:{author}" if author is not None else None,
             "target_sent": target, "body": body, "body_ranges": ranges,
@@ -310,6 +322,28 @@ def _quote(value: Any, owner: str, namespace: str, diagnostics: set[str]) -> dic
             "private_reply_group_recipient_id": obj.get("privateReplyGroupRecipientId"),
             "unknown_private_reply": obj.get("unknownPrivateReply"),
             "resolution": "unresolved", "target_ref": None}
+
+
+# Enum names and numeric positions follow the pinned Desktop v1 protobuf.
+# Preserve the original typed value; normalization belongs to the consumer.
+_ENUM_FIELDS = {
+    "flag": ("NONE", "VOICE_MESSAGE", "BORDERLESS", "GIF"),
+    "visibility": ("VISIBLE", "HIDDEN", "HIDDEN_MESSAGE_REQUEST"),
+    "identityState": ("DEFAULT", "VERIFIED", "UNVERIFIED"),
+    "avatarColor": tuple(f"A{n}" for n in range(100, 211, 10)),
+    "storySendMode": ("DEFAULT", "DISABLED", "ENABLED"),
+    "role": ("UNKNOWN", "DEFAULT", "ADMINISTRATOR"),
+    "restrictions": ("UNKNOWN", "NONE", "ADMIN_APPROVAL"),
+    "privacyMode": ("UNKNOWN", "ONLY_WITH", "ALL_EXCEPT", "ALL"),
+    "phoneNumberSharingMode": ("UNKNOWN", "EVERYBODY", "NOBODY"),
+    "defaultSentMediaQuality": ("UNKNOWN_QUALITY", "STANDARD", "HIGH"),
+    "appTheme": ("UNKNOWN_APP_THEME", "SYSTEM", "LIGHT", "DARK"),
+    "callsUseLessDataSetting": ("UNKNOWN_CALL_DATA_SETTING", "NEVER", "MOBILE_DATA_ONLY", "WIFI_AND_MOBILE_DATA"),
+    "unreadBadgeType": ("UNKNOWN_BADGE_TYPE", "UNREAD_MESSAGES", "UNREAD_CHATS"),
+    "color": ("UNKNOWN", "BLUE", "WHITE", "GREY", "OLIVE", "GREEN", "ORANGE", "PINK", "PURPLE"),
+    "navigationBarSize": ("UNKNOWN_BAR_SIZE", "NORMAL", "COMPACT"),
+    "reason": ("UNKNOWN", "NETWORK", "IDENTITY_KEY_MISMATCH"),
+}
 
 
 def _typed_fields(obj: dict[str, Any], fields: dict[str, str],
@@ -324,9 +358,12 @@ def _typed_fields(obj: dict[str, Any], fields: dict[str, str],
                  kind == "bool" and type(value) is bool or
                  kind == "uint32" and type(value) is int and 0 <= value <= 2**32-1 or
                  kind == "uint64" and _uint64(value) is not None or
+                 kind == "number" and type(value) in (int, Decimal) and value >= 0 or
                  kind == "enum" and (isinstance(value, str) or type(value) is int))
         if not valid:
             raise InvalidRecord("invalid-typed-field")
+        if kind == "enum" and name in _ENUM_FIELDS:
+            _enum_value(value, _ENUM_FIELDS[name], diagnostics)
         result[name] = value
     return result
 
@@ -486,6 +523,11 @@ def _send_statuses(details: dict[str, Any], owner: str, namespace: str,
         _fields(obj, {"recipientId", "timestamp"} | choices, diagnostics)
         recipient = _identifier(obj, "recipientId")
         state = _oneof(obj, choices, diagnostics)
+        if state:
+            schema = ({"sealedSender": "bool"} if state in {"sent", "delivered", "read", "viewed"}
+                      else {"reason": "enum"} if state == "failed" else {})
+            _fields(obj[state], set(schema), diagnostics)
+            _typed_fields(obj[state], schema, diagnostics)
         sent = timestamp(obj, "timestamp")
         _check_timestamp(sent, diagnostics, required=True)
         result.append({"entity_id": f"{owner}:send-status:{i}", "recipient_id": recipient,
@@ -957,6 +999,8 @@ class CanonicalReader:
                         extra: set[str] = set()
                         _fields(source, {"version", "backupTimeMs", "currentAppVersion",
                                          "firstAppVersion", "mediaRootBackupKey", "debugInfo"}, extra)
+                        _typed_fields(source, {"currentAppVersion": "string", "firstAppVersion": "string",
+                                               "mediaRootBackupKey": "string", "debugInfo": "string"}, extra)
                         payload = {"backup_time": timestamp(source, "backupTimeMs")}
                         _check_timestamp(payload["backup_time"], extra)
                         disposition = "unsupported" if extra else "interpreted"

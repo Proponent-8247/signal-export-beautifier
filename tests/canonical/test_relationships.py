@@ -44,6 +44,20 @@ class Relationships(unittest.TestCase):
         self.assertEqual(resolved[2].payload["identity_status"], "ambiguous")
         self.assertEqual(resolved[-1].disposition, "duplicate")
 
+    def test_private_reply_cannot_resolve_ordinary_contact_as_group(self):
+        base=b"".join(LINES[:3])
+        base+=frame({"recipient":{"id":"3","contact":{}}})
+        base+=frame({"chat":{"id":"4","recipientId":"3"}})
+        base+=frame(msg("100","target",chatId="4"))
+        reply=msg("101","reply")
+        reply["chatItem"]["standardMessage"]["quote"]={"authorId":"1","targetSentTimestamp":"100",
+                                                      "privateReplyGroupRecipientId":"3"}
+        reader,records=scan(base+frame(reply))
+        result=RelationshipIndex.build(reader.namespace,records).resolve(records[-1])
+        self.assertEqual(result.disposition,"unsupported")
+        self.assertIsNone(result.payload["quote"]["target_ref"])
+        self.assertIn("quote-private-context-invalid-group",result.diagnostics)
+
     def test_ambiguous_quote_does_not_choose_first(self):
         reader, records = scan(b"".join(LINES[:6]) + LINES[4])
         index = RelationshipIndex.build(reader.namespace, records)

@@ -95,6 +95,40 @@ class DerivativeTests(unittest.TestCase):
         self.assertEqual(result.status,"invalid")
         self.assertIn("referenced media signature mismatch",result.reason)
 
+    def test_rehashed_complete_derivative_cannot_claim_incomplete_message(self):
+        export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("jsonl",))
+        path=self.destination/"messages.jsonl"
+        rows=[json.loads(line) for line in path.read_bytes().splitlines()]
+        rows[0]["interpretation"]="incomplete"
+        altered=b"".join(wire(row) for row in rows)
+        path.write_bytes(altered)
+        manifest_path=self.destination/"manifest.json"
+        manifest=json.loads(manifest_path.read_bytes())
+        for entry in manifest["files"]:
+            if entry["path"]=="messages.jsonl":
+                entry.update(length=len(altered),sha256=sha256(altered).hexdigest())
+        manifest_path.write_bytes(wire(manifest))
+        result=verify_derivative(self.destination)
+        self.assertEqual(result.status,"invalid")
+        self.assertIn("complete derivative contains incomplete message",result.reason)
+
+    def test_rehashed_complete_derivative_cannot_claim_unrequested_media_available(self):
+        export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("jsonl",))
+        path=self.destination/"messages.jsonl"
+        rows=[json.loads(line) for line in path.read_bytes().splitlines()]
+        rows[0]["attachments"][0]["state"]="unavailable"
+        altered=b"".join(wire(row) for row in rows)
+        path.write_bytes(altered)
+        manifest_path=self.destination/"manifest.json"
+        manifest=json.loads(manifest_path.read_bytes())
+        for entry in manifest["files"]:
+            if entry["path"]=="messages.jsonl":
+                entry.update(length=len(altered),sha256=sha256(altered).hexdigest())
+        manifest_path.write_bytes(wire(manifest))
+        result=verify_derivative(self.destination)
+        self.assertEqual(result.status,"invalid")
+        self.assertIn("attachment contradicts media policy",result.reason)
+
     def test_fault_no_publication(self):
         def fault(stage):
             if stage=="derivative-verified":raise OSError("synthetic failure")

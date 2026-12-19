@@ -119,6 +119,12 @@ class RelationshipIndex:
             return
         group = quote.get("private_reply_group_recipient_id")
         if group is not None:
+            group_ref = f"{self.namespace}:recipient:{group}"
+            state = self._status(group_ref)
+            if state != "resolved" or self._recipient_kinds.get(group_ref) != "group":
+                quote["resolution"] = "ambiguous" if state == "ambiguous" else "unresolved"
+                diagnostics.add("quote-private-context-invalid-group")
+                return
             candidate, count = self._conversation_by_recipient.get(group, ("", 0))
             if count != 1 or self._status(candidate) != "resolved":
                 quote["resolution"] = "ambiguous" if count > 1 else "unresolved"

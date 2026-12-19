@@ -95,6 +95,9 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
             _time(row[key])
     require((nested and "interpretation" not in row) or
             (not nested and row.get("interpretation") in {"complete","incomplete"}), "invalid interpretation")
+    if header["complete"]:
+        require(nested or row["interpretation"]=="complete", "complete derivative contains incomplete message")
+        require(row["author_id"] is not None, "complete derivative contains unresolved author")
     for key in ("body_ranges","reactions","attachments","revisions"):
         require(isinstance(row[key], list), "invalid message array")
     for r in row["body_ranges"]:
@@ -106,10 +109,13 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
         require((r["emoji"] is None or _string(r["emoji"])) and
                 (r["author_id"] is None or r["author_id"] in recipients),"invalid reaction")
         _time(r["sent"])
+        require(not header["complete"] or r["author_id"] is not None, "complete derivative contains unresolved reaction author")
     for a in row["attachments"]:
         keys(a,{"label","state","blob"})
         require(_string(a["label"]) and a["state"] in {"resolved","unavailable","not-requested"},
                 "invalid attachment")
+        require((a["state"]!="not-requested") == header["media_included"], "attachment contradicts media policy")
+        require(not header["complete"] or a["state"]!="unavailable", "complete derivative contains unavailable media")
         if a["state"] == "resolved":
             require(header["media_included"], "media not opted in")
             b=a["blob"]; keys(b,{"sha256","size","signature"})
