@@ -1,55 +1,58 @@
-name: Installed dev10 offline launcher and filesystem acceptance
+name: Exact candidate pagination edges and determinism
 on:
   push:
     branches: [verify/dev6-browser-coverage]
     paths:
-      - 'tests/supplemental/**'
       - '.github/workflows/browser.yml'
+      - 'tests/supplemental/test_pagination_edges.py'
+      - 'tests/supplemental/test_determinism.py'
 permissions:
   contents: read
 jobs:
-  environment:
-    runs-on: ubuntu-24.04
+  edges:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        browser: [chromium, firefox]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Pin exact candidate checkout
+      - name: Pin exact candidate
         shell: bash
         run: |
           set -euo pipefail
           git worktree add --detach candidate 1c82408006f476a6abc09b1def8b8cd002d11eda
           test "$(git -C candidate rev-parse HEAD)" = "1c82408006f476a6abc09b1def8b8cd002d11eda"
+      - name: Prepare protected test workspace
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./candidate/tests/support/private-temp.ps1
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.12'
-      - name: Initialize hash-locked optional environment
+      - name: Install locked browser tooling
+        run: python -m pip install --require-hashes --only-binary=:all: -r candidate/requirements-browser.lock
+      - if: runner.os == 'Linux'
+        run: python -m playwright install --with-deps ${{ matrix.browser }}
+      - if: runner.os == 'Windows'
+        run: python -m playwright install ${{ matrix.browser }}
+      - name: Verify invalid size and in-flight gallery changes
+        env:
+          SEB_BROWSER: ${{ matrix.browser }}
         shell: bash
         run: |
           set -euo pipefail
           cd candidate
-          sh start.sh --env-dir "$RUNNER_TEMP/seb-tui" --check
-      - name: Run unprivileged application in disconnected network namespace with bounded test filesystem
+          PYTHONPATH=src python ../tests/supplemental/test_pagination_edges.py
+      - name: Verify deterministic outputs under distinct hash seeds
+        if: matrix.browser == 'chromium'
         shell: bash
         run: |
           set -euo pipefail
-          root="$(mktemp -d "$RUNNER_TEMP/seb-environment-XXXXXX")"
-          capped="$root/capped"
-          mkdir -m 700 "$capped"
-          cleanup() {
-            if mountpoint -q "$capped"; then sudo umount "$capped"; fi
-            rmdir "$capped" "$root"
-          }
-          trap cleanup EXIT
-          sudo mount -t tmpfs -o "size=32M,mode=0700,uid=$(id -u),gid=$(id -g),nosuid,nodev,noexec" tmpfs "$capped"
-          host_net="$(readlink /proc/self/ns/net)"
-          python="$RUNNER_TEMP/seb-tui/bin/python"
-          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env \
-            "PYTHONUTF8=1" \
-            "$python" -I "$GITHUB_WORKSPACE/tests/supplemental/test_environment_acceptance.py" "$capped" "$host_net"
-          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env "PYTHONUTF8=1" \
-            "$python" -I -m unittest discover -s "$GITHUB_WORKSPACE/candidate/tests/tui" -v
           cd candidate
-          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env PATH="$PATH" sh start.sh --env-dir "$RUNNER_TEMP/seb-tui" --check
+          PYTHONPATH=src python ../tests/supplemental/test_determinism.py
