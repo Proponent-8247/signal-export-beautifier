@@ -16,6 +16,12 @@
   const cache = new Map();
   let loadQueue = Promise.resolve();
   let matches = [], page = 0, epoch = 0, formatter, dayFormatter, closeHistory = null, closePreview = null;
+  let matchingRevisions=new Map();
+  const chronological=index.slice().sort((a,b)=>{
+    if(a.sent===b.sent)return 0;
+    if(a.sent==null)return 1;if(b.sent==null)return -1;
+    return a.sent.length-b.sent.length || (a.sent<b.sent?-1:1);
+  });
   let activeView="messages", galleryGroups=[], galleryTotal=0, galleryPage=0, galleryReady=false, galleryPageSize=100;
   const text = (tag, value, cls) => {
     const node = document.createElement(tag);
@@ -182,8 +188,10 @@
     const kind=el("attachment-type").value;
     const fragment=document.createDocumentFragment();
     try {
-      for(const group of galleryGroups) {
-        if(group.start+group.count<=first)continue;
+      let lo=0,hi=galleryGroups.length;
+      while(lo<hi){const mid=(lo+hi)>>1,g=galleryGroups[mid];if(g.start+g.count<=first)lo=mid+1;else hi=mid;}
+      for(let position=lo;position<galleryGroups.length;position++) {
+        const group=galleryGroups[position];
         if(group.start>=last)break;
         const values=await chunk(group.row.chunk);
         if(token!==epoch)return;
@@ -218,25 +226,16 @@
     }
     const chat=el("conversation").value,kind=el("attachment-type").value;
     const groups=[];
-    let total=0,processed=0,lastChunk=-1;
+    let total=0,processed=0;
     try {
-      // Keep only parent index rows and counts, not decoded attachment bytes or full messages.
+      // Counts are part of the verified search index. No chunk load is
+      // necessary to filter or count the entire archive.
       for(const row of index) {
         if(token!==epoch)return;
-        if((chat&&row.conversation_id!==chat)||!row.kinds.includes("media"))continue;
-        if(row.chunk!==lastChunk) {
-          lastChunk=row.chunk;
-          await new Promise(resolve=>setTimeout(resolve,0));
-          if(token!==epoch)return;
-        }
-        const values=await chunk(row.chunk);
-        if(token!==epoch)return;
-        const root=values[row.slot];
-        if(!root||root.id!==row.id)throw Error("Index mismatch");
-        let count=0;
-        for(const entry of attachmentEntries(root,kind))count++;
+        if(++processed%8192===0){await new Promise(resolve=>setTimeout(resolve,0));if(token!==epoch)return;}
+        if((chat&&row.conversation_id!==chat)||!row.attachment_counts)continue;
+        const count=kind?(row.attachment_counts[kind]||0):Object.values(row.attachment_counts).reduce((a,b)=>a+b,0);
         if(count){groups.push({row,start:total,count});total+=count;}
-        if(++processed%256===0)el("attachment-results").textContent="Indexed "+processed+" attachment-bearing messages…";
       }
       if(token!==epoch)return;
       galleryGroups=groups;galleryTotal=total;galleryReady=true;
@@ -563,7 +562,16 @@
         if(!m||m.id!==item.id)throw Error("Index mismatch");
         const date=day(item.sent)||"Unknown date";
         if(date!==priorDay){fragment.append(text("div",date,"date-divider"));priorDay=date;}
-        fragment.append(message(m,false,highlight));
+        const card=message(m,false,highlight);
+        const revisionHits=matchingRevisions.get(m.id);
+        if(revisionHits?.length){
+          const hits=document.createElement("div");hits.append(text("p",revisionHits.length+" matching revisions","variant"));
+          collection(hits,"Matching revisions",revisionHits,(host,hit)=>{
+            const button=text("button","Show matching revision · "+(hit.sent==null?"Unknown time":stamp({utc_ms:hit.sent})));button.type="button";
+            button.addEventListener("click",()=>render(hit.id));host.append(button);
+          });card.append(hits);
+        }
+        fragment.append(card);
       }
       if(token!==epoch)return;
       rows.replaceChildren(fragment);
@@ -574,12 +582,21 @@
     try{setZone();el("zone").setCustomValidity("");}catch(error){el("zone").setCustomValidity("Use a valid IANA time zone");el("zone").reportValidity();return;}
     const query=el("query").value.toLocaleLowerCase(),chat=el("conversation").value,author=el("sender").value;
     const from=el("from-date").value,to=el("to-date").value,kind=el("kind").value;
-    matches=index.filter(r=>{
-      if(chat&&r.conversation_id!==chat||author&&r.author_id!==author)return false;
+    const active=Boolean(query||author||from||to||kind);
+    const match=r=>{
+      if(author&&r.author_id!==author)return false;
       if(kind&&!r.kinds.includes(kind))return false;
       if(query&&!r.text.toLocaleLowerCase().includes(query))return false;
       if(from||to){const d=day(r.sent);if(!d||from&&d<from||to&&d>to)return false;}
       return true;
+    };
+    matchingRevisions=new Map();
+    matches=chronological.filter(r=>{
+      if(chat&&r.conversation_id!==chat)return false;
+      if(!active)return true;
+      const hits=(r.revision_search||[]).filter(match);
+      if(hits.length)matchingRevisions.set(r.id,hits);
+      return match(r)||hits.length>0;
     });
     if(reset)page=0;
     if(highlight){const pos=matches.findIndex(r=>r.id===highlight||r.revision_ids.includes(highlight));if(pos>=0)page=Math.floor(pos/pageSize);}
