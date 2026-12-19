@@ -7,6 +7,7 @@ import ctypes
 import os
 from pathlib import Path
 import shutil
+import re
 import stat
 import sys
 from uuid import uuid4
@@ -240,6 +241,30 @@ class PrivateDirectory:
                 os.close(fd)
 
 
+def _session_entry(parts):
+    """Expected directory/file type in a possibly partial Quick build."""
+    if parts==("archive",):
+        return "directory"
+    if not parts or parts[0]!="archive":
+        return None
+    if len(parts)==2:
+        if parts[1]=="generations":
+            return "directory"
+        if parts[1] in {"FORMAT","LOCK","CURRENT"} or re.fullmatch(r"pending-[0-9a-f]{32}",parts[1]):
+            return "file"
+    if len(parts)>=3 and parts[1]=="generations" and re.fullmatch(r"[0-9a-f]{32}",parts[2]):
+        if len(parts)==3:
+            return "directory"
+        if len(parts)==4:
+            if parts[3]=="objects":
+                return "directory"
+            if parts[3] in {"canonical.jsonl","media.jsonl","manifest.json"}:
+                return "file"
+        if len(parts)==5 and parts[3]=="objects" and re.fullmatch(r"[0-9a-f]{64}",parts[4]):
+            return "file"
+    return None
+
+
 @dataclass(frozen=True)
 class SessionArchive:
     """An exclusively created private working directory, owned by one live session."""
@@ -279,10 +304,19 @@ class SessionArchive:
                         raise UnsafePathError("working directory contains a source export")
                     for name in names:
                         relative = name if directory is None else directory + "/" + name
-                        if root.entry_type(relative) == "directory":
-                            with root._open(tuple(relative.split("/")), True) as child:
-                                if child.identity == self.source_identity:
-                                    raise UnsafePathError("working directory contains original source")
+                        parts=tuple(relative.split("/"))
+                        expected=_session_entry(parts)
+                        if expected is None or root.entry_type(relative)!=expected:
+                            raise UnsafePathError("unexpected working archive entry")
+                        is_dir=expected=="directory"
+                        with root._open(parts,is_dir) as child:
+                            if child.identity==self.source_identity:
+                                raise UnsafePathError("working directory contains original source")
+                            if sys.platform=="win32":
+                                _native(root).verify(child.handle,is_dir)
+                            else:
+                                _private_stat(os.fstat(child.fd),is_dir)
+                        if is_dir:
                             stack.append(relative)
                 root.verify_root()
             _check_destination_parent(parent)

@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from textual.widgets import Button, Checkbox, Input, OptionList, ProgressBar, Select, SelectionList, Static
 
-from signal_export_beautifier.tui import create_app, _local_label, _picker_directory, main as tui_main
+from signal_export_beautifier.tui import create_app, _local_label, _picker_directory, main as tui_main, run_cli
 from signal_export_beautifier.securefs import SecureRoot
 from signal_export_beautifier.pathrules import UnsafePathError
 from signal_export_beautifier.generation import build_archive, verify_current
@@ -229,11 +229,28 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(picker.query_one("#picker-progress",ProgressBar).display)
                     self.assertFalse(picker.query_one("#picker-home",Button).disabled)
                     self.assertIn("picker-failure=browse-timeout",events)
+                    # Retry while the first read is outstanding must not start a second OS call.
+                    picker.query_one("#picker-home",Button).focus()
+                    await pilot.press("enter")
+                    await pilot.pause(0.4)
+                    self.assertFalse(picker.loading)
+                    self.assertIn("picker-failure=browse-busy",events)
                     await pilot.press("escape")
                     await pilot.pause()
                     self.assertIsNot(app.screen,picker)
                 finally:
                     release.set()
+
+    async def test_long_stderr_is_drained_without_disclosing_content(self):
+        launch=asyncio.create_subprocess_exec
+        events=[]
+        async def child(*args,**kwargs):
+            return await launch(sys.executable,"-I","-c",
+                "import sys;sys.stderr.write('SECRET_CANARY'*20000+'\\nProgress: inventory-frozen\\n');print('{}')",**kwargs)
+        with patch("signal_export_beautifier.tui.asyncio.create_subprocess_exec",side_effect=child):
+            code,result=await asyncio.wait_for(run_cli(["plan"],events.append),timeout=10)
+        self.assertEqual((code,result),(0,{}))
+        self.assertEqual(events,["inventory-frozen"])
 
     async def test_invalid_manual_path_is_recoverable(self):
         fixture(self.source)

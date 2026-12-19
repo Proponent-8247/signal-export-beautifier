@@ -22,12 +22,17 @@ class PrivateWorkspaceTests(unittest.TestCase):
             session=SessionArchive.create(parent,original)
         with PrivateDirectory.open(session.path) as workspace:
             with workspace.subdirectory("archive",create=True) as archive:
-                archive.write_bytes("record",b"synthetic")
+                archive.write_bytes("LOCK",b"0")
+                archive.write_bytes("foreign",b"keep")
             workspace.write_bytes("unrelated",b"keep")
         with self.assertRaises(OSError):
             session.remove()
         self.assertEqual((session.path/"unrelated").read_bytes(),b"keep")
         (session.path/"unrelated").unlink()
+        with self.assertRaises(OSError):
+            session.remove()
+        self.assertEqual((session.archive/"foreign").read_bytes(),b"keep")
+        (session.archive/"foreign").unlink()
         moved=session.path.with_name("moved-session")
         session.path.rename(moved)
         with SecureRoot(self.base) as parent:

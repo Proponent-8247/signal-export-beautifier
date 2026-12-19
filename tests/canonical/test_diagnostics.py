@@ -9,7 +9,7 @@ import unittest
 from signal_export_beautifier.diagnostics import FAILURES, PHASES, failure_code, parse_activity
 from signal_export_beautifier.pathrules import UnsafePathError
 from signal_export_beautifier.acquisition import snapshot
-from signal_export_beautifier.securefs import SecureRoot
+from signal_export_beautifier.securefs import SecureRoot, _access_error
 
 
 class DiagnosticsTests(unittest.TestCase):
@@ -17,6 +17,8 @@ class DiagnosticsTests(unittest.TestCase):
         for error,expected in [
             (OSError(errno.ENOSPC,"SECRET_CANARY"),"disk-full"),
             (PermissionError("SECRET_CANARY"),"permission-denied"),
+            (_access_error(PermissionError(errno.EACCES,"SECRET_CANARY"),"safe failure"),"permission-denied"),
+            (_access_error(OSError(errno.EBUSY,"SECRET_CANARY"),"safe failure"),"resource-busy"),
             (UnsafePathError("destination is inside source"),"overlap"),
             (ValueError("SECRET_CANARY"),"invalid-input"),
         ]:
@@ -39,6 +41,14 @@ class DiagnosticsTests(unittest.TestCase):
             for value in ("Activity: copy-source 99 9 2 2","Activity: scan-source -1 -1 0 -1",
                           "Activity: scan-source SECRET_CANARY -1 0 -1","Activity: invalid 0 0 0 0"):
                 self.assertIsNone(parse_activity(value))
+
+    def test_named_home_rejected_without_traceback_or_path(self):
+        run=subprocess.run([sys.executable,"-m","signal_export_beautifier","inspect",
+                            "-i","~SECRET_CANARY","-troubleshoot"],capture_output=True,text=True)
+        self.assertEqual(run.returncode,2)
+        self.assertIn("valid local path",run.stderr)
+        self.assertNotIn("Traceback",run.stderr)
+        self.assertNotIn("SECRET_CANARY",run.stderr)
 
     def test_cli_diagnostic_protocol(self):
         with tempfile.TemporaryDirectory() as name:

@@ -31,7 +31,8 @@ def configuration(cli_only):
             if line.strip() and not line.startswith("#"):
                 package,version=line.split()[0].split("==",1)
                 expected[package]=version
-    return {"fingerprint":fingerprint.hexdigest(),"cli_only":cli_only,"versions":expected}
+    return {"fingerprint":fingerprint.hexdigest(),"cli_only":cli_only,"versions":expected,
+            "python":[sys.implementation.name,*sys.version_info[:2],sys.platform]}
 
 
 def existing_environment(target,config):
@@ -41,18 +42,22 @@ def existing_environment(target,config):
     marker=target/MARKER
     if not (target/"pyvenv.cfg").is_file() or marker.is_symlink() or not marker.is_file():
         raise ValueError("Unrecognized environment")
-    if json.loads(marker.read_text(encoding="utf-8"))!=config:
+    recorded=json.loads(marker.read_text(encoding="utf-8"))
+    if isinstance(recorded,dict) and recorded.get("python")!=config["python"]:
+        raise ValueError("Environment Python selection differs")
+    if recorded!=config:
         raise ValueError("Environment does not match current source and dependency locks")
 
 
 def check_installed(python,config,stage=lambda _: None):
     # Local metadata only; no network or dependency resolution on a normal launch.
     code=("import importlib.metadata as m,json,sys;"
-          "expected=json.loads(sys.argv[1]);"
+          "config=json.loads(sys.argv[1]);"
           "assert sys.prefix!=sys.base_prefix;"
-          "assert all(m.version(k)==v for k,v in expected.items()),'installed versions differ'")
+          "assert [sys.implementation.name,*sys.version_info[:2],sys.platform]==config['python'],'interpreter differs';"
+          "assert all(m.version(k)==v for k,v in config['versions'].items()),'installed versions differ'")
     stage("check-installed-versions")
-    subprocess.run([str(python),"-I","-c",code,json.dumps(config["versions"])],check=True)
+    subprocess.run([str(python),"-I","-c",code,json.dumps(config)],check=True)
     if not config["cli_only"]:
         stage("check-builder-import")
         subprocess.run([str(python),"-I","-c","from signal_export_beautifier.tui import create_app; create_app()"],check=True)
@@ -80,6 +85,7 @@ def main():
             known={
                 "Not an ordinary environment directory":"not-ordinary-directory",
                 "Unrecognized environment":"unrecognized-environment",
+                "Environment Python selection differs":"interpreter-mismatch",
                 "Environment does not match current source and dependency locks":"stale-environment",
             }
             reason=known.get(error.args[0],"") if error.args and isinstance(error.args[0],str) else ""

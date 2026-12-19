@@ -11,6 +11,13 @@ from .canonical import SourceChangedError
 
 from .pathrules import UnsafePathError, portable_component, relative_parts
 
+def _access_error(error,message):
+    safe=UnsafePathError(message)
+    safe.errno=error.errno
+    safe.winerror=getattr(error,"winerror",None)
+    return safe
+
+
 def _stat_key(stream):
     info = os.fstat(stream.fileno())
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
@@ -37,7 +44,7 @@ class SecureRoot:
         except OSError as exc:
             if isinstance(exc, FileNotFoundError):
                 raise
-            raise UnsafePathError("cannot securely acquire root") from None
+            raise _access_error(exc,"cannot securely acquire root") from None
 
     @property
     def identity(self):
@@ -65,8 +72,8 @@ class SecureRoot:
             return self._backend.open(parts, directory)
         except FileNotFoundError:
             raise
-        except OSError:
-            raise UnsafePathError("cannot securely open source entry") from None
+        except OSError as error:
+            raise _access_error(error,"cannot securely open source entry") from None
 
     def verify_root(self):
         try:

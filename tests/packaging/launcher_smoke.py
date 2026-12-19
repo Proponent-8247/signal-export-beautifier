@@ -83,6 +83,17 @@ def main():
             env.pop("SEB_PYTHON",None)
             require(start(target,env=env),True)
             assert marker.read_bytes()==original
+    wrong_python=json.loads(original)
+    wrong_python["python"][2]=99
+    altered=json.dumps(wrong_python).encode("utf-8")
+    try:
+        marker.write_bytes(altered)
+        result=start(target,troubleshoot=True)
+        require(result,False)
+        assert "reason=interpreter-mismatch" in result.stderr
+        assert marker.read_bytes()==altered
+    finally:
+        marker.write_bytes(original)
     stale=json.loads(original)
     stale["fingerprint"]="0"*64
     altered=json.dumps(stale).encode("utf-8")

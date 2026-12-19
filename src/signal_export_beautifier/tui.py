@@ -105,14 +105,39 @@ async def run_cli(args, progress, selection=None):
         env={**os.environ,"PYTHONUTF8":"1"})
 
     async def read_progress():
-        while line:=await process.stderr.readline():
-            text=line.decode("utf-8","replace").strip()
-            if text.startswith("Progress: ") and text[10:] in PHASES:
-                progress(text[10:])
-            elif text.startswith("Diagnostic: ") and text[12:] in FAILURES:
-                progress("diagnostic:"+text[12:])
-            elif parse_activity(text) is not None:
-                progress(text)
+        pending=b""
+        callback_error=None
+        # Drain arbitrary stderr, but accept only short protocol lines.
+        def deliver(line):
+            nonlocal callback_error
+            if callback_error is not None:
+                return
+            try:
+                text=line.decode("ascii").strip()
+            except UnicodeError:
+                return
+            try:
+                if text.startswith("Progress: ") and text[10:] in PHASES:
+                    progress(text[10:])
+                elif text.startswith("Diagnostic: ") and text[12:] in FAILURES:
+                    progress("diagnostic:"+text[12:])
+                elif parse_activity(text) is not None:
+                    progress(text)
+            except Exception as error:
+                callback_error=error
+        while chunk:=await process.stderr.read(4096):
+            parts=chunk.split(b"\n")
+            for index,part in enumerate(parts):
+                if pending is not None:
+                    pending=pending+part if len(pending)+len(part)<=512 else None
+                if index<len(parts)-1:
+                    if pending is not None:
+                        deliver(pending)
+                    pending=b""
+        if pending:
+            deliver(pending)
+        if callback_error is not None:
+            raise RuntimeError("Progress display failed") from None
 
     async def send_selection():
         if selection is None:
@@ -125,15 +150,22 @@ async def run_cli(args, progress, selection=None):
         finally:
             process.stdin.close()
 
+    io=asyncio.gather(process.stdout.read(),read_progress(),send_selection(),return_exceptions=True)
     try:
-        output,_,_=await asyncio.gather(process.stdout.read(),read_progress(),send_selection())
+        results=await asyncio.shield(io)
         code=await process.wait()
+        for result in results:
+            if isinstance(result,BaseException):
+                raise result
+        output=results[0]
         return code,json.loads(output) if output.strip() else None
     finally:
         if process.returncode is None:
             with suppress(ProcessLookupError):
-                process.terminate()
-            await process.wait()
+                process.kill()
+        # Keep draining pipes while reaping; a cancelled wait must not strand a child.
+        await asyncio.shield(io)
+        await process.wait()
 
 
 def create_app(trace=None, report_path=None, troubleshooting=False):
@@ -146,6 +178,20 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
     from textual.widgets.option_list import Option
 
     trace=trace or (lambda _: None)
+    browse_task=None
+
+    def consume_read(task):
+        if not task.cancelled():
+            task.exception()
+
+    async def browse_io(operation,*args):
+        nonlocal browse_task
+        if browse_task is not None and not browse_task.done():
+            raise RuntimeError("previous picker read is still running")
+        browse_task=asyncio.create_task(asyncio.to_thread(operation,*args))
+        browse_task.add_done_callback(consume_read)
+        # One outstanding OS read across all modals, even after cancellation.
+        return await asyncio.wait_for(asyncio.shield(browse_task),PICKER_TIMEOUT)
 
     class PathPicker(ModalScreen):
         BINDINGS = [("escape", "cancel", "Cancel")]
@@ -234,7 +280,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
         async def navigation(self, operation, *args):
             try:
                 await operation(*args)
-            except (OSError, ValueError, RuntimeError) as error:
+            except Exception as error:
                 code="browse-timeout" if isinstance(error,TimeoutError) else failure_code(error)
                 trace("picker-failure="+code)
                 self.show_error(FAILURES[code])
@@ -248,11 +294,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             self.show_error("Reading folder names ...")
             trace("picker-read-start")
             try:
-                entries = await asyncio.wait_for(asyncio.to_thread(_picker_directory, path, self.source),PICKER_TIMEOUT)
+                entries = await browse_io(_picker_directory,path,self.source)
             except TimeoutError:
-                # Stop this navigation; a blocked OS read may finish later.
-                trace("picker-failure=browse-timeout")
-                self.show_error(FAILURES["browse-timeout"])
                 raise
             except (OSError, ValueError, SourceChangedError) as error:
                 code=failure_code(error)
@@ -265,7 +308,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             return True
 
         async def open_roots(self):
-            roots = await asyncio.to_thread(_picker_roots)
+            roots = await browse_io(_picker_roots)
             if os.name != "nt":
                 await self.open_folder(roots[0])
             else:
@@ -289,24 +332,19 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             self.navigate(self.initialize)
 
         async def initialize(self):
-            try:
-                if self.initial.strip():
-                    path = Path(_path(self.initial))
-                    if await self.open_folder(path):
-                        return
-                    if path != path.parent and await self.open_folder(path.parent):
-                        if not self.source:
-                            self.query_one("#picker-name", Input).value = path.name
-                        return
-                    self.show_error("Cannot browse the entered path. Choose Home or Drives/Root.")
+            if self.initial.strip():
+                path=Path(_path(self.initial))
+                if await self.open_folder(path):
                     return
-                if await self.open_folder(Path.home()):
+                if path!=path.parent and await self.open_folder(path.parent):
+                    if not self.source:
+                        self.query_one("#picker-name",Input).value=path.name
                     return
-            except TimeoutError:
-                raise
-            except (OSError, ValueError, RuntimeError):
-                pass
-            await self.open_roots()
+                self.show_error("Cannot browse the entered path. Choose Home or Drives/Root.")
+                return
+            home=await browse_io(Path.home)
+            if not await self.open_folder(home):
+                await self.open_roots()
 
         def action_cancel(self):
             trace("picker-cancelled")
@@ -331,11 +369,13 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
                 self.navigate(self.open_folder, path)
 
         async def open_home(self):
-            await self.open_folder(Path.home())
+            await self.open_folder(await browse_io(Path.home))
 
         async def choose_new(self, parent, name):
             try:
-                path = await asyncio.to_thread(_picker_new_path, parent, name)
+                path = await browse_io(_picker_new_path,parent,name)
+            except TimeoutError:
+                raise
             except (OSError, ValueError, SourceChangedError):
                 self.show_error("Enter an unused, valid single folder name in a suitable parent.")
             else:

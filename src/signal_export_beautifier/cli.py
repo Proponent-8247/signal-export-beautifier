@@ -27,8 +27,16 @@ EXIT = {"valid-complete": 0, "invalid": 1, "valid-incomplete": 3, "unsupported":
 
 
 def _path(value):
-    # Do not resolve or follow symlinks/reparse points before capability checks.
-    return Path(value).expanduser().absolute()
+    # Match the builder's explicit current-user shorthand; no guessed profile path.
+    try:
+        if not value.strip():
+            raise ValueError
+        path=Path(value)
+        if value.startswith("~") and path.parts[0]!="~":
+            raise ValueError
+        return path.expanduser().absolute()
+    except (OSError,RuntimeError,ValueError):
+        raise argparse.ArgumentTypeError("enter a valid local path; only current-user ~ shorthand is supported") from None
 
 
 def _print(value):

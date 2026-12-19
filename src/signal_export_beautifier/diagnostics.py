@@ -53,7 +53,10 @@ FAILURES = {
     "io-error": "A filesystem operation failed. Check available space, permissions and local storage.",
     "unexpected-error": "An unexpected operation error occurred. Review the diagnostic report.",
     "cancelled": "Operation cancelled; no unverified candidate will be promoted.",
-    "browse-timeout": "Folder scan did not finish. Cancel or choose Home, Up or a different local drive.",
+    "browse-timeout": "Folder scan timed out. Cancel or retry when the outstanding OS read returns.",
+    "browse-busy": "A previous folder read is still running. Use a manual path or retry when it returns.",
+    "resource-busy": "A file or archive is locked or busy. Close other users of it and retry.",
+    "cleanup-refused": "Working folder contains unexpected or nonprivate entries. Inspect it manually; no automatic removal.",
     "io-timeout": "A filesystem operation timed out. Check local storage.",
     "plan-required": "Plan the exact source and archive paths before building.",
     "selection-required": "Load conversations and select at least one.",
@@ -89,6 +92,8 @@ _REASONS = {
     "candidate failed integrity verification": "verification-failed",
     "not a private v1 archive root": "unsupported-format",
     "Quick export needs a new output folder.": "destination-exists",
+    "previous picker read is still running": "browse-busy",
+    "unexpected working archive entry": "cleanup-refused",
     "Plan these exact source and archive paths first.": "plan-required",
     "Select at least one conversation.": "selection-required",
     "Load conversations from this archive first.": "selection-required",
@@ -106,8 +111,13 @@ def failure_code(error):
     if isinstance(error, TimeoutError):
         return "io-timeout"
     if isinstance(error, OSError):
-        if error.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", -1)} or getattr(error, "winerror", None) in {39, 112}:
+        winerror=getattr(error,"winerror",None)
+        if error.errno in {errno.ENOSPC,getattr(errno,"EDQUOT",-1)} or winerror in {39,112}:
             return "disk-full"
+        if error.errno in {errno.EBUSY,errno.EAGAIN} or winerror in {32,33}:
+            return "resource-busy"
+        if error.errno in {errno.EACCES,errno.EPERM} or winerror==5:
+            return "permission-denied"
     if error.args and isinstance(error.args[0], str) and error.args[0] in _REASONS:
         return _REASONS[error.args[0]]
     if isinstance(error, UnsafePathError):
