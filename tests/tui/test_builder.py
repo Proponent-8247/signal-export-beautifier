@@ -77,6 +77,11 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
         fixture(self.source)
         app=create_app()
         async with app.run_test(size=(110,45)) as pilot:
+            for ident in ("source","browse-source","archive","best","plan","build","list",
+                          "chats","all","none","view","detached","media","owner","mode","format",
+                          "export","verify-archive","verify-view","recover"):
+                self.assertTrue(app.query_one("#"+ident).tooltip, ident)
+            self.assertGreaterEqual(len(app.query(".note")),7)
             app.query_one("#source", Input).value=str(self.base)
             await self.open_picker(app,pilot,"source")
             await self.pick_entry(app,pilot,self.source)

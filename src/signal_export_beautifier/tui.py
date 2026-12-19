@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import unicodedata
 
+from .canonical import SourceChangedError
 from .pathrules import portable_component
 from .securefs import SecureRoot
 from .version import APP_VERSION
@@ -126,6 +127,7 @@ def create_app():
         #picker-location { height: auto; }
         #picker-entries { height: 1fr; }
         #picker-error { height: auto; min-height: 1; color: $warning; }
+        .picker-note { height: auto; color: $text-muted; }
         .picker-buttons { height: auto; }
         .picker-buttons Button { width: 1fr; min-width: 0; margin: 0 1 0 0; }
         """
@@ -145,11 +147,13 @@ def create_app():
                     yield Button("Up", id="picker-up")
                     yield Button("Home", id="picker-home")
                     yield Button("Drives" if os.name == "nt" else "Root", id="picker-roots")
+                yield Static("Enter or click to open. Up: parent; Home: your folder; Drives/Root: starting locations.", classes="picker-note", markup=False)
                 yield OptionList(id="picker-entries")
                 if self.source:
-                    yield Label("Open a folder or choose metadata.json / main.jsonl.")
+                    yield Static("Use folder or choose metadata.json / main.jsonl to select its parent. Cancel leaves the path unchanged.", classes="picker-note", markup=False)
                 else:
                     yield Input(placeholder="New folder name (optional)", id="picker-name")
+                    yield Static("Use folder: select current folder. Use new name: choose a new child path (no writes yet).", classes="picker-note", markup=False)
                 yield Static("", id="picker-error", markup=False)
                 with Horizontal(classes="picker-buttons"):
                     yield Button("Use folder", id="picker-use", variant="primary")
@@ -182,7 +186,7 @@ def create_app():
             self.show_error("Reading folder names ...")
             try:
                 entries = await asyncio.to_thread(_picker_directory, path, self.source)
-            except (OSError, ValueError, UnicodeError):
+            except (OSError, ValueError, SourceChangedError):
                 self.show_error("Cannot browse this folder safely. Choose another local folder.")
                 return False
             self.show_entries(path, entries)
@@ -198,6 +202,19 @@ def create_app():
                 self.show_error("Choose a local drive." if roots else "No supported local drives.")
 
         async def on_mount(self):
+            tips = {
+                "picker-up": "Browse the parent folder.",
+                "picker-home": "Browse your home folder.",
+                "picker-roots": "Choose a local drive or browse the filesystem root.",
+                "picker-entries": "Enter or click to open folders or select an original export file.",
+                "picker-use": "Use this existing folder; do not create or modify anything.",
+                "picker-cancel": "Close the picker without changing the current path.",
+            }
+            if not self.source:
+                tips["picker-name"] = "Type a single unused folder name, not a full path."
+                tips["picker-new"] = "Select a new child folder path; Build or Export creates it later."
+            for ident, tip in tips.items():
+                self.query_one("#"+ident).tooltip = tip
             try:
                 if self.initial.strip():
                     path = Path(_path(self.initial))
@@ -250,7 +267,7 @@ def create_app():
                 try:
                     path = await asyncio.to_thread(
                         _picker_new_path, self.current, self.query_one("#picker-name", Input).value)
-                except (OSError, ValueError, UnicodeError):
+                except (OSError, ValueError, SourceChangedError):
                     self.show_error("Enter a valid, unused single folder name.")
                 else:
                     self.dismiss(str(path))
@@ -266,6 +283,7 @@ def create_app():
         .buttons { height: auto; layout: horizontal; }
         Button { margin-right: 1; min-width: 14; }
         .path-row { height: auto; }
+        .note { height: auto; color: $text-muted; }
         .path-row Input { width: 1fr; }
         .path-row Button { width: 12; min-width: 0; margin: 0 0 0 1; }
         #chats { height: 9; border: solid $accent; }
@@ -283,42 +301,82 @@ def create_app():
         def compose(self) -> ComposeResult:
             yield Header()
             with VerticalScroll(id="form"):
-                yield Label("1. Original export (required for build; keep filled when available)")
+                yield Label("1. Original export")
+                yield Static("Select the untouched Signal export containing metadata.json and main.jsonl. Browse avoids pasting paths.", classes="note", markup=False)
                 with Horizontal(classes="path-row"):
                     yield Input(placeholder="Existing original export directory",id="source")
                     yield Button("Browse",id="browse-source")
                 yield Label("Private archive (never share)")
+                yield Static("Full preservation copy with sensitive raw data. Choose a separate folder or name a new one.", classes="note", markup=False)
                 with Horizontal(classes="path-row"):
                     yield Input(placeholder="Private archive directory",id="archive")
                     yield Button("Browse",id="browse-archive")
-                yield Checkbox("Allow explicitly incomplete best-effort output",id="best")
+                yield Checkbox("Best effort: allow explicitly marked incomplete output",id="best")
+                yield Static("Leave off for strict completeness. Enable only after reviewing missing or unsupported records.", classes="note", markup=False)
                 with Horizontal(classes="buttons"):
                     yield Button("Plan (read-only)",id="plan")
                     yield Button("Build private archive",id="build",variant="primary")
                     yield Button("Load conversations",id="list")
+                yield Static("Plan: inspect without writing. Build: preserve and verify. Load: list conversations from the archive.", classes="note", markup=False)
                 yield Label("2. Select conversations explicitly (labels are private)")
+                yield Static("Check only conversations to include. Select all or clear the current selection.", classes="note", markup=False)
                 yield SelectionList(id="chats")
                 with Horizontal(classes="buttons"):
                     yield Button("Select all",id="all")
                     yield Button("Clear selection",id="none")
-                yield Label("3. New derivative destination (not the original or private archive)")
+                yield Label("3. New derivative destination")
+                yield Static("Separate, shareable output for the selected conversations. Choose a new folder for Export; an existing one for Verify derivative.", classes="note", markup=False)
                 with Horizontal(classes="path-row"):
                     yield Input(placeholder="New output directory",id="view")
                     yield Button("Browse",id="browse-view")
                 yield Checkbox("Original source unavailable or unknown (detached archive)",id="detached")
                 yield Checkbox("Include verified media (may identify people)",id="media")
                 yield Checkbox("Show owner label",id="owner")
+                yield Static("Detached: only if the original location is unknown/unavailable. Media and owner identity are opt-in; they may reveal identities.", classes="note", markup=False)
+                yield Label("Privacy mode")
                 yield Select([("Scoped share","share"),("Private viewer (sensitive details)","private-viewer")],
                              value="share",allow_blank=False,id="mode")
+                yield Static("Scoped share: minimal selected data. Private viewer: extra profile, membership and audit details; keep private.", classes="note", markup=False)
+                yield Label("Output format")
                 yield Select([("HTML","html"),("JSONL","jsonl"),("HTML and JSONL","both")],
                              value="html",allow_blank=False,id="format")
+                yield Static("HTML: offline interactive viewer. JSONL: machine-readable messages. Both: create both formats.", classes="note", markup=False)
                 with Horizontal(classes="buttons"):
                     yield Button("Export selected",id="export",variant="primary")
                     yield Button("Verify archive",id="verify-archive")
                     yield Button("Verify derivative",id="verify-view")
                     yield Button("Inspect recovery",id="recover")
+                yield Static("Export: create the selected derivative. Verify: check integrity, not authorship. Recovery: inspect generations without changing them.", classes="note", markup=False)
             yield Static("Ready. Plan does not write; Build and Export require explicit actions.",id="status",markup=False)
             yield Footer()
+
+        def on_mount(self):
+            tips = {
+                "source": "The original, unmodified Signal export folder.",
+                "browse-source": "Browse to the original export folder or select its metadata.json/main.jsonl.",
+                "archive": "The private preservation archive; keep it separate and never share it.",
+                "browse-archive": "Choose an existing archive or name a new folder under a selected parent.",
+                "best": "Allow marked incomplete results instead of strict refusal.",
+                "plan": "Inspect and pin the source inventory without writing.",
+                "build": "Preserve the exact source and verify a new archive generation.",
+                "list": "Verify the archive and load its conversation list.",
+                "chats": "Choose which conversations the derivative may contain.",
+                "all": "Select all listed conversations.",
+                "none": "Deselect all conversations.",
+                "view": "New derivative directory for export, existing directory for verification.",
+                "browse-view": "Select a derivative folder or name a new one.",
+                "detached": "Only for archives whose original source is unavailable or unknown.",
+                "media": "Include verified attachments; they can contain identifying information.",
+                "owner": "Include the archive owner's display label.",
+                "mode": "Choose minimal scoped sharing or sensitive private-viewer metadata.",
+                "format": "HTML for offline browsing; JSONL for processing; both for both.",
+                "export": "Create a verified scoped derivative in a new directory.",
+                "verify-archive": "Check the private archive's integrity and completeness.",
+                "verify-view": "Check the derivative's file inventory, hashes and scope.",
+                "recover": "Inspect archive generations without promoting, deleting or modifying them.",
+            }
+            for ident, tip in tips.items():
+                self.query_one("#"+ident).tooltip = tip
 
         def status(self,message):
             self.status_message=message
@@ -350,7 +408,10 @@ def create_app():
                 if not initial.strip() and name!="source":
                     source=self.query_one("#source",Input).value
                     if source.strip():
-                        initial=str(Path(_path(source)).parent)
+                        try:
+                            initial=str(Path(_path(source)).parent)
+                        except (OSError, ValueError, RuntimeError):
+                            pass
                 self.push_screen(PathPicker(initial,name=="source"),selected)
                 return
             chats=self.query_one("#chats",SelectionList)
