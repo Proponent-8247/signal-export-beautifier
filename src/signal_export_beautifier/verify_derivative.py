@@ -16,6 +16,7 @@ from .version import APP_VERSION
 from .manifest import (InvalidArchive, UnsupportedArchive, digest_string, keys, nonnegative,
                        parse_wire, read_rows, require, wire)
 from .private_workspace import PrivateDirectory
+from .projection import PRIVATE_PROFILE_FIELDS, PRIVATE_CHAT_FIELDS
 from .verify_archive import Verification
 from .verified_media import identify_signature
 
@@ -25,7 +26,7 @@ _HEADER = {"schema","policy","mode","complete","conversation_count","message_cou
            "media_included","owner_hidden","literal_redaction","warnings","notices"}
 _MESSAGE = {"id","conversation_id","author_id","sent","direction","variant","body","body_ranges",
             "reactions","attachments","revisions","quote"}
-_OPTIONAL = {"interpretation","received","server_sent","poll","event","delivery"}
+_OPTIONAL = {"interpretation","received","server_sent","poll","event","delivery","audit"}
 _STATES = {"known","missing","invalid","ambiguous"}
 
 
@@ -48,6 +49,11 @@ def _time(value):
         require(value["utc_ms"] is None, "unknown time has a value")
 
 
+def _details(value, allowed):
+    require(isinstance(value,dict) and value.keys()<=allowed and
+            all(type(v) in (str,int,bool) for v in value.values()),"invalid scoped details")
+
+
 def _meta(meta, summary):
     keys(meta, {"header","conversations","recipients"})
     header = meta["header"]
@@ -62,13 +68,38 @@ def _meta(meta, summary):
             header["complete"] == (not header["warnings"]), "invalid warning status")
     require(isinstance(meta["conversations"],list) and isinstance(meta["recipients"],list), "invalid scoped metadata")
     recipients, chats = {}, {}
+    memberships=[]
+    private=header["mode"]=="private-viewer"
     for r in meta["recipients"]:
-        keys(r, {"id","label","kind"})
+        expected={"id","label","kind"}
+        if private:
+            expected.add("profile")
+            if r.get("kind")=="group":expected.add("members")
+        keys(r,expected)
         require(_id(r["id"],"recipient") and r["id"] not in recipients and _string(r["label"]) and
                 r["kind"] in {"contact","self","group","callLink","releaseNotes","deletedContact","unknown"}, "invalid recipient")
         recipients[r["id"]] = r["label"]
+        if private:
+            _details(r["profile"],PRIVATE_PROFILE_FIELDS.get(r["kind"],set()))
+            if "members" in r:
+                require(isinstance(r["members"],list),"invalid group membership")
+                memberships.extend(r["members"])
+    for member in memberships:
+        keys(member,{"state","recipient_id","recipient_status","inviter_id","inviter_status",
+                     "role","joined_at_version","label","label_emoji","timestamp_ms"})
+        require(member["state"] in {"member","invited","pending-approval","banned"} and
+                member["role"] in {None,"UNKNOWN","DEFAULT","ADMINISTRATOR"} and
+                (member["joined_at_version"] is None or nonnegative(member["joined_at_version"])) and
+                all(member[k] is None or _string(member[k]) for k in ("label","label_emoji")),"invalid member fields")
+        for prefix in ("recipient","inviter"):
+            state,ref=member[prefix+"_status"],member[prefix+"_id"]
+            require(state in {"resolved","unresolved","ambiguous","not-exported"} and
+                    (ref in recipients if state=="resolved" else ref is None),"invalid member identity reference")
+        ts=member["timestamp_ms"]
+        if ts is not None:_time({"status":"known","utc_ms":ts})
     for c in meta["conversations"]:
-        keys(c, {"id","recipient_id","title","message_count"})
+        keys(c, {"id","recipient_id","title","message_count"}|({"settings"} if private else set()))
+        if private:_details(c["settings"],PRIVATE_CHAT_FIELDS)
         require(_id(c["id"],"chat") and c["id"] not in chats and
                 c["recipient_id"] in recipients and _string(c["title"]) and
                 nonnegative(c["message_count"]), "invalid conversation")
@@ -79,7 +110,7 @@ def _meta(meta, summary):
     return chats, recipients
 
 
-def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
+def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False, parent_audit=None, revision_path=()):
     require(isinstance(row,dict) and _MESSAGE <= row.keys() <= _MESSAGE | _OPTIONAL,
             "unexpected projected message fields")
     require(_id(row["id"],"message") and row["id"] not in ids and row["conversation_id"] == chat,
@@ -98,6 +129,19 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
         if key in row:
             require(header["mode"] == "private-viewer", "private timestamp in share")
             _time(row[key])
+    if header["mode"]=="private-viewer":
+        audit=row.get("audit")
+        keys(audit,{"source_kind","record_ordinal","raw_offset","raw_length","diagnostics","revision_path"})
+        require(audit["source_kind"]==("adHocCall" if row["variant"]=="adHocCall" else "chatItem")
+                and all(nonnegative(audit[k]) for k in ("record_ordinal","raw_offset","raw_length"))
+                and audit["record_ordinal"]>0 and audit["revision_path"]==list(revision_path)
+                and isinstance(audit["diagnostics"],list)
+                and all(_string(x) and re.fullmatch(r"[a-z0-9-]+",x) for x in audit["diagnostics"]),
+                "invalid private audit details")
+        if parent_audit is not None:
+            require(all(audit[k]==parent_audit[k] for k in audit if k!="revision_path"),"revision audit span mismatch")
+    else:
+        require("audit" not in row,"private audit details in share")
     require((nested and "interpretation" not in row) or
             (not nested and row.get("interpretation") in {"complete","incomplete"}), "invalid interpretation")
     if header["complete"]:
@@ -191,8 +235,9 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
             require(d["recipient_id"] is None or d["recipient_id"] in recipients,"invalid delivery reference")
             require(d["state"] in {None,"pending","sent","delivered","read","viewed","skipped","failed"},"invalid delivery state")
             _time(d["time"])
-    for revision in row["revisions"]:
-        _message(revision,chat,recipients,ids,refs,blobs,header,nested=True)
+    for index,revision in enumerate(row["revisions"]):
+        _message(revision,chat,recipients,ids,refs,blobs,header,nested=True,
+                 parent_audit=row.get("audit"),revision_path=revision_path+(index,))
 
 
 def _read(directory,name):

@@ -8,6 +8,7 @@ import re
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from .canonical import CanonicalRecord, SCHEMA_VERSION, canonical_json
+from .relationships import group_members
 
 VIEW_SCHEMA = "v1.0.0"
 POLICY_VERSION = "v1.0.0"
@@ -20,6 +21,28 @@ EVENT_TYPES = {"simpleUpdate", "groupChange", "expirationTimerChange", "profileC
                "threadMerge", "sessionSwitchover", "individualCall", "groupCall",
                "learnedProfileChange", "pollTerminate", "pinMessage", "adminDeletedMessage", "adHocCall"}
 SIGNATURES = {"png", "jpeg", "gif", "webp", "pdf", "ogg", "mp3", "iso-base-media", "wav", "ebml", "unknown"}
+
+
+# Rich details are permitted only in the explicit private-viewer policy.
+PRIVATE_PROFILE_FIELDS = {
+    "contact": {"username","e164","profileGivenName","profileFamilyName","note","systemGivenName",
+                "systemFamilyName","systemNickname","blocked","profileSharing","hideStory","visibility",
+                "identityState","avatarColor","blockedAtTimestamp","hiddenAtTimestamp",
+                "nickname.given","nickname.family","sharedName.given","sharedName.family",
+                "registration.type","registration.unregisteredTimestamp"},
+    "self": {"avatarColor","givenName","familyName","username","bioText","bioEmoji"},
+    "group": {"whitelisted","hideStory","storySendMode","blocked","avatarColor","blockedAtTimestamp",
+              "deletedTombstone","snapshot.title","snapshot.description","snapshot.version",
+              "snapshot.announcementsOnly","snapshot.terminated","snapshot.disappearingMessagesDuration",
+              "snapshot.accessControl.attributes","snapshot.accessControl.members",
+              "snapshot.accessControl.addFromInviteLink","snapshot.accessControl.memberLabel",
+              "snapshot.members.exported","snapshot.membersPendingProfileKey.exported",
+              "snapshot.membersPendingAdminApproval.exported","snapshot.membersBanned.exported"},
+    "callLink": {"name","restrictions","expirationMs"},
+}
+PRIVATE_CHAT_FIELDS = {"archived","markedUnread","dontNotifyForMentionsIfMuted","notifyForCallsIfMuted",
+                       "notifyForMentionsIfMuted","notifyForRepliesIfMuted","showUnreadReminders",
+                       "pinnedOrder","expirationTimerMs","muteUntilMs","expireTimerVersion"}
 
 
 class IncompleteProjection(ValueError):
@@ -146,6 +169,7 @@ class Projection:
         self._recipient_ids: dict[str, str] = {}
         self._profiles: dict[str, tuple[str | None, dict[str, Any] | None]] = {}
         self._chat_peers: dict[str, str] = {}
+        self._chat_settings: dict[str, dict] = {}
         self._account: dict[str, Any] = {}
         self._counts = Counter()
         self._warnings: set[str] = set()
@@ -167,6 +191,8 @@ class Projection:
                          "Included media may disclose identities in its contents or metadata."]
                         if policy.include_media else ["This view is not anonymized."]),
         }
+        if policy.mode=="private-viewer":
+            self.header["notices"].append("Private viewer: scoped profile, membership and audit details may identify people. Do not share without review.")
         if source_verification == "records-and-selected-media":
             self.header["notices"].append("Records and included media verified; other private source objects were not reverified. Run verify on the private archive for full integrity.")
 
@@ -221,6 +247,8 @@ class Projection:
                 if payload.get("recipient_status") != "resolved":
                     self._warnings.add("selected-recipient-unresolved")
                 self._chat_peers[chat] = payload["recipient_ref"]
+                if self.policy.mode=="private-viewer":
+                    self._chat_settings[chat]=payload.get("settings",{})
                 self._add_recipient(payload["recipient_ref"])
             elif record.kind == "chatItem" and payload.get("conversation_ref") in self._selected:
                 chat = payload["conversation_ref"]
@@ -295,6 +323,27 @@ class Projection:
                             self._warnings.add("quote-context-outside-selection")
                         elif quote.get("author_status") == "resolved":
                             self._add_recipient(quote.get("author_ref"))
+        if self.policy.mode=="private-viewer":
+            for ref in set(self._chat_peers.values()):
+                variant,profile=self._profiles.get(ref,(None,None))
+                if variant!="group":
+                    continue
+                for state,member,entry in group_members(profile):
+                    if member.get("recipient_status")=="resolved":
+                        self._add_recipient(member.get("recipient_ref"))
+                    if entry.get("inviter_status")=="resolved":
+                        self._add_recipient(entry.get("inviter_ref"))
+            missing=set(self._recipient_ids)-set(self._profiles)
+            if missing:
+                for record in self._replay():
+                    payload=record.payload
+                    if record.kind=="recipient" and payload and payload.get("entity_id") in missing:
+                        ref=payload["entity_id"]
+                        if ref in self._profiles:
+                            raise ValueError("ambiguous selected membership identity")
+                        self._profiles[ref]=(payload.get("variant"),payload.get("profile"))
+                        if record.disposition!="interpreted":
+                            self._warnings.add("selected-profile-incomplete")
         # Quote authors of resolved in-scope targets are already present in
         # the first-pass message author map. Any unexpected missing identity
         # is fail-closed, not guessed from raw data.
@@ -306,24 +355,75 @@ class Projection:
             return None
         return self._redaction.sub("[redacted]", value) if self._redaction else value
 
+    def _safe_fields(self, values, allowed):
+        return {key:self._redact(values[key]) if isinstance(values[key],str) else values[key]
+                for key in sorted(allowed & values.keys()) if type(values[key]) in (str,int,bool)}
+
+    def _private_profile(self, variant, profile):
+        profile=profile or {}
+        values=dict(profile)
+        if variant=="self" and not self.policy.hide_owner:
+            values.update(self._account)
+        for key in ("nickname","sharedName"):
+            for name,value in (profile.get(key) or {}).items():
+                values[key+"."+name]=value
+        registration=profile.get("registration") or {}
+        if registration:
+            values["registration.type"]=registration.get("type")
+            values["registration.unregisteredTimestamp"]=(registration.get("source") or {}).get("unregisteredTimestamp")
+        snapshot=profile.get("snapshot") or {}
+        for key,value in snapshot.items():
+            values["snapshot."+key]=value
+        for key,value in (snapshot.get("accessControl") or {}).items():
+            values["snapshot.accessControl."+key]=value
+        values["snapshot.disappearingMessagesDuration"]=(snapshot.get("disappearingMessagesTimer") or {}).get("disappearingMessagesDuration")
+        for key in ("members","membersPendingProfileKey","membersPendingAdminApproval","membersBanned"):
+            values["snapshot."+key+".exported"]=key in snapshot
+        return self._safe_fields(values,PRIVATE_PROFILE_FIELDS.get(variant,set()))
+
+    def _private_members(self, profile):
+        roles=("UNKNOWN","DEFAULT","ADMINISTRATOR")
+        for state,member,entry in group_members(profile):
+            role=member.get("role")
+            if type(role) is int:
+                role=roles[role] if 0<=role<len(roles) else None
+            yield {"state":state, "recipient_id":self._recipient(member.get("recipient_ref"),member.get("recipient_status")),
+                   "recipient_status":member.get("recipient_status","unresolved"),
+                   "inviter_id":self._recipient(entry.get("inviter_ref"),entry.get("inviter_status")),
+                   "inviter_status":entry.get("inviter_status","not-exported"),
+                   "role":role if role in roles else None, "joined_at_version":member.get("joinedAtVersion"),
+                   "label":self._redact(member.get("labelString")), "label_emoji":self._redact(member.get("labelEmoji")),
+                   "timestamp_ms":entry.get("timestamp")}
+
     @property
     def recipients(self) -> list[dict[str, Any]]:
         result = []
         for ref, local in self._recipient_ids.items():
             variant, profile = self._profiles.get(ref, (None, None))
-            result.append({"id": local,
+            row={"id": local,
                            "label": self._redact(_name(profile, variant, self._account,
                                                        self.policy.hide_owner)),
                            "kind": variant if variant in {"contact", "self", "group",
-                                                            "callLink", "releaseNotes", "deletedContact"} else "unknown"})
+                                                            "callLink", "releaseNotes", "deletedContact"} else "unknown"}
+            if self.policy.mode=="private-viewer":
+                row["profile"]=self._private_profile(variant,profile)
+                if variant=="group":
+                    row["members"]=list(self._private_members(profile))
+            result.append(row)
         return result
 
     @property
     def conversations(self) -> list[dict[str, Any]]:
         names = {record["id"]: record["label"] for record in self.recipients}
-        return [{"id": local, "recipient_id": self._recipient_ids.get(self._chat_peers[entity]),
-                 "title": names.get(self._recipient_ids.get(self._chat_peers[entity]), "Unknown conversation"),
-                 "message_count": self._counts[entity]} for entity, local in self._selected.items()]
+        result=[]
+        for entity,local in self._selected.items():
+            peer=self._recipient_ids.get(self._chat_peers[entity])
+            row={"id":local,"recipient_id":peer,"title":names.get(peer,"Unknown conversation"),
+                 "message_count":self._counts[entity]}
+            if self.policy.mode=="private-viewer":
+                row["settings"]=self._safe_fields(self._chat_settings.get(entity,{}),PRIVATE_CHAT_FIELDS)
+            result.append(row)
+        return result
 
     @property
     def blobs(self) -> dict[str, tuple[int, str]]:
@@ -359,7 +459,7 @@ class Projection:
                               "size": value["size"], "signature": value["signature"]})
         return result
 
-    def _message(self, item, local_chat):
+    def _message(self, item, local_chat, audit=None, revision_path=()):
         text = self._redact(item.get("body"))
         variant = item.get("variant")
         result = {
@@ -375,6 +475,8 @@ class Projection:
         if self.policy.mode == "private-viewer":
             result["received"] = _time(item.get("received"))
             result["server_sent"] = _time(item.get("server_sent"))
+            if audit is not None:
+                result["audit"]={**audit,"revision_path":list(revision_path)}
         for reaction in item.get("reactions", []):
             result["reactions"].append({"emoji": self._redact(reaction.get("emoji")),
                 "author_id": self._recipient(reaction.get("author_ref"), reaction.get("author_status")),
@@ -437,19 +539,28 @@ class Projection:
                                    "state": v.get("state") if v.get("state") in {
                                        "pending", "sent", "delivered", "read", "viewed", "skipped", "failed"} else None}
                                   for v in item["send_statuses"]]
-        result["revisions"] = [self._message(v, local_chat) for v in _eligible_revisions(item)]
+        result["revisions"] = [self._message(v,local_chat,audit,revision_path+(index,))
+                               for index,v in enumerate(_eligible_revisions(item))]
         return result
+
+    def _audit(self, record):
+        return {"source_kind":record.kind,"record_ordinal":record.raw.ordinal,
+                "raw_offset":record.raw.offset,"raw_length":record.raw.length,
+                "diagnostics":list(record.diagnostics)}
 
     def _call(self, record, key):
         item=record.payload
         event={"type":"adHocCall", "started":_time(item["started"])}
         if item.get("state") in {"UNKNOWN_STATE","GENERIC"}:
             event["state"]=item["state"]
-        return {"id":self._message_ids[item["entity_id"]], "conversation_id":self._selected[key],
+        result={"id":self._message_ids[item["entity_id"]], "conversation_id":self._selected[key],
                 "author_id":None, "sent":_time(item["started"]), "direction":None,
                 "variant":"adHocCall", "body":None, "body_ranges":[], "reactions":[],
                 "attachments":[], "revisions":[], "quote":None, "event":event,
                 "interpretation":"complete" if record.disposition=="interpreted" else "incomplete"}
+        if self.policy.mode=="private-viewer":
+            result["audit"]={**self._audit(record),"revision_path":[]}
+        return result
 
     def messages(self) -> Iterator[dict[str, Any]]:
         for record in self._replay():
@@ -459,6 +570,7 @@ class Projection:
                 if key in self._selected and payload.get("recipient_status")=="resolved":
                     yield self._call(record,key)
             elif record.kind == "chatItem" and payload and payload.get("conversation_ref") in self._selected:
-                result = self._message(payload, self._selected[payload["conversation_ref"]])
+                audit=self._audit(record) if self.policy.mode=="private-viewer" else None
+                result = self._message(payload, self._selected[payload["conversation_ref"]],audit)
                 result["interpretation"] = "complete" if record.disposition == "interpreted" else "incomplete"
                 yield result

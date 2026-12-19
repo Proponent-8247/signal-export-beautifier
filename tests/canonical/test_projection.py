@@ -110,3 +110,37 @@ class ProjectionTests(unittest.TestCase):
         records.pop()
         with self.assertRaises(ValueError):
             list(view.messages())
+
+    def test_private_viewer_scoped_profile_membership_and_audit(self):
+        rows=[{"version":"1"},{"recipient":{"id":"1","self":{}}},
+              {"recipient":{"id":"2","contact":{"aci":"member-id","profileGivenName":"Member",
+                                                  "note":"PRIVATE_MEMBER_NOTE","profileKey":"SECRET_MEMBER_KEY"}}},
+              {"recipient":{"id":"3","contact":{"profileGivenName":"UNRELATED_PROFILE"}}},
+              {"recipient":{"id":"4","group":{"masterKey":"SECRET_GROUP_KEY","snapshot":{
+                  "title":{"title":"Group"},"description":{"descriptionText":"Selected description"},
+                  "members":[{"userId":"member-id","role":2,"labelString":"Admin"}]}}}},
+              {"chat":{"id":"10","recipientId":"4","archived":True}},
+              {"chatItem":{"chatId":"10","authorId":"1","dateSent":"123","outgoing":{},
+                           "standardMessage":{"text":{"body":"selected"}}}}]
+        reader=CanonicalReader(io.BytesIO(METADATA),io.BytesIO(b"".join(frame(r) for r in rows)))
+        records=list(reader.records())
+        index=RelationshipIndex.build(reader.namespace,records)
+        records=[index.resolve(r) for r in records]
+        selection=(reader.namespace+":conversation:10",)
+        private=Projection(lambda:iter(records),ProjectionPolicy(selection,mode="private-viewer"),
+                           source_complete=True)
+        group=next(r for r in private.recipients if r["kind"]=="group")
+        member=next(r for r in private.recipients if r["label"]=="Member")
+        self.assertEqual(group["members"][0]["recipient_id"],member["id"])
+        self.assertEqual(group["members"][0]["role"],"ADMINISTRATOR")
+        self.assertEqual(member["profile"]["note"],"PRIVATE_MEMBER_NOTE")
+        self.assertEqual(private.conversations[0]["settings"],{"archived":True})
+        self.assertGreater(list(private.messages())[0]["audit"]["raw_length"],0)
+        serial=canonical_json({"recipients":private.recipients,"messages":list(private.messages())})
+        for canary in ("SECRET_MEMBER_KEY","SECRET_GROUP_KEY","UNRELATED_PROFILE","member-id",reader.namespace):
+            self.assertNotIn(canary,serial)
+        share=Projection(lambda:iter(records),ProjectionPolicy(selection),source_complete=True)
+        serial=canonical_json({"recipients":share.recipients,"messages":list(share.messages())})
+        self.assertNotIn("PRIVATE_MEMBER_NOTE",serial)
+        self.assertNotIn("members",serial)
+        self.assertNotIn("audit",serial)

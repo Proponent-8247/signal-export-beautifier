@@ -116,6 +116,8 @@ def create_app():
                 yield Checkbox("Original source unavailable or unknown (detached archive)",id="detached")
                 yield Checkbox("Include verified media (may identify people)",id="media")
                 yield Checkbox("Show owner label",id="owner")
+                yield Select([("Scoped share","share"),("Private viewer (sensitive details)","private-viewer")],
+                             value="share",allow_blank=False,id="mode")
                 yield Select([("HTML","html"),("JSONL","jsonl"),("HTML and JSONL","both")],
                              value="html",allow_blank=False,id="format")
                 with Horizontal(classes="buttons"):
@@ -187,7 +189,8 @@ def create_app():
                     if not chats.selected:
                         raise ValueError("Select at least one conversation.")
                     args=["export","-i",archive,"-o",view,"--expect-manifest-sha256",self.listing[1],
-                          "--format",str(self.query_one("#format",Select).value),"--progress",*best]
+                          "--format",str(self.query_one("#format",Select).value),
+                          "--mode",str(self.query_one("#mode",Select).value),"--progress",*best]
                     if len(chats.selected)==chats.option_count:
                         args.append("--all-chats")
                     else:

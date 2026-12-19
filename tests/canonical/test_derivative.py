@@ -155,3 +155,11 @@ class DerivativeTests(unittest.TestCase):
         with self.assertRaises(OSError):
             export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),fault=fault, original_source=self.source)
         self.assertFalse(self.destination.exists())
+
+    def test_private_viewer_audit_is_verified_and_share_excludes_it(self):
+        result=export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,),mode="private-viewer"),
+                             original_source=self.source)
+        self.assertEqual(result.status,"valid-complete")
+        rows=[json.loads(line) for line in (self.destination/"messages.jsonl").read_bytes().splitlines()]
+        self.assertTrue(all("audit" in row for row in rows))
+        self.assertEqual(verify_derivative(self.destination).status,"valid-complete")
