@@ -545,17 +545,19 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
     def test_private_troubleshooting_report(self):
         prefix=self.base/"environment"
         prefix.mkdir(mode=0o700)
-        def factory(trace,report_path,troubleshooting):
+        def factory(trace,report_path,troubleshooting,workers):
+            self.assertEqual(workers,128)
             self.assertTrue(troubleshooting)
             self.assertIsNotNone(report_path)
             return SimpleNamespace(run=lambda:trace("operation=plan"),return_code=0)
-        with patch("sys.prefix",str(prefix)), patch("sys.argv",["tui","-troubleshoot"]), \
+        with patch("sys.prefix",str(prefix)), patch("sys.argv",["tui","-troubleshoot","-mt","128"]), \
                 patch("signal_export_beautifier.tui.create_app",side_effect=factory), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(tui_main(),0)
         reports=list(prefix.glob("seb-diagnostics-*/report.log"))
         self.assertEqual(len(reports),1)
         data=reports[0].read_text(encoding="utf-8")
         self.assertIn("operation=plan",data)
+        self.assertIn("configured-io-workers=128",data)
         self.assertIn("session-ended",data)
         self.assertNotIn(str(prefix),data)
         self.assertIn(str(reports[0]),output.getvalue())
