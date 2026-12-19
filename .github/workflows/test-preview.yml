@@ -1,4 +1,4 @@
-name: Draft dev41 testing archive
+name: Draft dev42 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: 897b439f2a1480ff81151e9d521aa3724487f97c
-      TAG: v1.0.0.dev41-test
-      ROOT: signal-export-beautifier-1.0.0.dev41
+      CANDIDATE: 3aeea2eb7d7720f550f04920ebfb09212ec48a38
+      TAG: v1.0.0.dev42-test
+      ROOT: signal-export-beautifier-1.0.0.dev42
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: 897b439f2a1480ff81151e9d521aa3724487f97c
+          ref: 3aeea2eb7d7720f550f04920ebfb09212ec48a38
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev41 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers, not the normalized Python sdist. Includes a Signal-inspired searchable conversation sidebar, chat header and calls/files tabs, appearance modes, automatic bounded viewport media loading/release, manual full-size preview, and safe existing-folder output resolution with actual published path. Existing directories remain untouched except for a new child in ordinary parent folders; prior viewers receive sibling versions. Eight default workers and numeric overrides retained. Exact candidate CI and independent acceptance pending. Python versions above 3.15 are not certified. Use synthetic exports only. No main integration."
+            --draft --prerelease --title "v1.0.0.dev42 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers. Plan detects incompatible private archives before source hashing and the interactive builder selects a fresh sibling without modifying previous archives. Integrity and explicit incomplete interpretation gates remain unchanged. Includes dev41 Signal-style interface and automatic media previews. Exact candidate CI and independent acceptance pending. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
