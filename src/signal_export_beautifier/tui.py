@@ -91,7 +91,7 @@ def _picker_existing_folder(path,role):
         names=set(root.listdir())
         original={"metadata.json","main.jsonl"}<=names
         archive={"FORMAT","LOCK","generations"}<=names
-        derivative={"manifest.json","view.json"}<=names
+        derivative="manifest.json" in names and ("export.html" in names or {"view.json","messages.jsonl"}<=names)
         root.verify_root()
     if role=="source" and original and not archive and not derivative:
         return None
@@ -387,9 +387,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                 return
             kind, path = entry
             if kind == "source file":
-                self.closing = True
-                trace("picker-selected-source")
-                self.dismiss(str(path.parent))
+                self.navigate(self.choose_existing,path.parent)
             else:
                 self.navigate(self.open_folder, path)
 
@@ -627,7 +625,7 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                 "workflow": "Quick removes its private working copy; archival retains a reusable full copy.",
                 "inspect": "Read the original record streams and count incomplete reasons; do not scan attachments.",
                 "preflight": "Check the current archive or output destination without hashing or writing.",
-                "preflight-view": "Check a new finished-output path against the original without hashing or writing.",
+                "preflight-view": "Check a new finished-output path against the original and selected archive without hashing or writing.",
                 "expand-chats": "Open a large conversation picker. Apply confirms selections; Cancel preserves them.",
                 "prepare": "Plan, build and verify a private working archive, then load conversations.",
                 "discard": "Remove only the working archive created by this session; never delete source or output.",
@@ -809,6 +807,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False, workers=DEFA
                         args+=["-o",self.path("archive" if check_archive else "view")]
                         if check_archive:
                             args.append("--archive")
+                        elif self.workflow=="archive" and self.query_one("#archive",Input).value.strip():
+                            args.extend(["--archive-path",self.path("archive")])
                 except ValueError as error:
                     self.failure(error)
                     self.remember_result(action,1,None,self.last_failure)

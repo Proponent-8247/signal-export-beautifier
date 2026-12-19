@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import unittest
 from decimal import Decimal
 from fixtures import (METADATA, MAIN, METADATA_SHA, MAIN_SHA, NAMESPACE,
@@ -69,6 +70,26 @@ class ContractTests(unittest.TestCase):
                 self.assertFalse(reader.profile["supported"])
                 self.assertNotIn("recoverable",reader.profile)
                 self.assertTrue(all(record.payload is None for record in records))
+
+    def test_optional_delivery_timestamp_preserves_primary_timestamp_requirement(self):
+        rows=[{"version":"1"},{"recipient":{"id":"1","self":{}}},
+              {"recipient":{"id":"2","contact":{"profileGivenName":"Synthetic"}}},
+              {"chat":{"id":"3","recipientId":"2"}}]
+        def record(status,date="1700000000001"):
+            message={"chatId":"3","authorId":"1","outgoing":{"sendStatus":[status]},
+                     "standardMessage":{"text":{"body":"synthetic"}}}
+            if date is not None:
+                message["dateSent"]=date
+            _,records=self.scan(main=b"".join(json.dumps(row).encode()+b"\n" for row in [*rows,{"chatItem":message}]))
+            return records[-1]
+        missing=record({"recipientId":"2","sent":{}})
+        self.assertEqual(missing.disposition,"interpreted")
+        self.assertNotIn("invalid-or-missing-timestamp",missing.diagnostics)
+        for value in (None,"bad",False,-1):
+            invalid=record({"recipientId":"2","sent":{},"timestamp":value})
+            self.assertIn("invalid-or-missing-timestamp",invalid.diagnostics)
+        primary=record({"recipientId":"2","sent":{}},date=None)
+        self.assertNotEqual(primary.disposition,"interpreted")
 
     def test_timestamp_units_and_invalid(self):
         self.assertEqual(timestamp({"dateSent": "0"}, "dateSent")["status"], "known")

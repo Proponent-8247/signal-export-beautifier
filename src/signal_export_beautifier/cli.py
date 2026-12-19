@@ -200,7 +200,9 @@ def build_arg_parser():
     source(p);output(p)
     p=command("preflight","Check destination paths and directory layout without hashing or writing")
     source(p);output(p)
-    p.add_argument("--archive",action="store_true",help="Check an archive destination instead of a new derivative")
+    role=p.add_mutually_exclusive_group()
+    role.add_argument("--archive",action="store_true",help="Check an archive destination instead of a new derivative")
+    role.add_argument("--archive-path",type=_path,help="Also protect this existing or planned private archive against new-output overlap")
     p=command("build","Publish a private generation, preserving all raw source bytes")
     source(p);output(p);best(p)
     p.add_argument("--expect-source-sha256",help="Require the full source digest from plan before writing")
@@ -267,6 +269,19 @@ def main(argv=None):
                     preflight_archive_destination(root,args.output)
                 else:
                     preflight_new_destination(root,args.output)
+                    if args.archive_path is not None:
+                        preflight_destination(root,args.archive_path)
+                        try:
+                            archive=SecureRoot(args.archive_path)
+                        except FileNotFoundError:
+                            # Two nonexistent leaves in the same directory must not alias.
+                            with SecureRoot(args.archive_path.parent) as parent, SecureRoot(args.output.parent) as output_parent:
+                                if (parent.identity==output_parent.identity and
+                                        args.archive_path.name.casefold()==args.output.name.casefold()):
+                                    raise ValueError("source and destination overlap")
+                        else:
+                            with archive:
+                                preflight_destination(archive,args.output)
             _print({"status":"preflight-passed"})
             return 0
         if args.command in {"inspect","plan"}:

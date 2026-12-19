@@ -121,6 +121,30 @@ class CliTests(unittest.TestCase):
             self.assertIn("Diagnostic: destination-exists",stderr)
         self.assertEqual((self.archive/"unrelated").read_bytes(),b"keep")
 
+    def test_output_preflight_rejects_archive_overlap_and_verification_role(self):
+        fixture(self.source)
+        with patch("signal_export_beautifier.cli.snapshot",side_effect=AssertionError("must not hash")):
+            self.assertEqual(self.call("preflight","-i",self.source,"-o",self.view,"--archive-path",self.archive)[0],0)
+            code,_,stderr=self.call("preflight","-i",self.source,"-o",self.archive,"--archive-path",self.archive,"-troubleshoot")
+            self.assertEqual(code,1)
+            self.assertIn("Diagnostic: overlap",stderr)
+        self.assertFalse(self.archive.exists())
+        self.assertEqual(self.call("build","-i",self.source,"-o",self.archive)[0],0)
+        target=self.archive/"new-view"
+        code,_,stderr=self.call("preflight","-i",self.source,"-o",target,"--archive-path",self.archive,"-troubleshoot")
+        self.assertEqual(code,1)
+        self.assertIn("Diagnostic: overlap",stderr)
+        self.assertFalse(target.exists())
+        for kind in ("html","jsonl"):
+            view=self.base/kind
+            self.assertEqual(self.call("export","-i",self.archive,"-o",view,"--all-chats","--original-source",self.source,"--format",kind)[0],0)
+            self.assertEqual(self.call("verify","-i",view,"--kind","derivative")[0],0)
+            code,_,stderr=self.call("verify","-i",view,"--kind","archive","-troubleshoot")
+            self.assertEqual(code,1)
+            self.assertIn("Diagnostic: directory-role",stderr)
+        self.assertEqual(self.call("verify","-i",self.archive,"--kind","archive")[0],0)
+        self.assertEqual(self.call("verify","-i",self.archive,"--kind","derivative")[0],1)
+
     def test_incomplete_exit_and_no_legacy_overwrite(self):
         fixture(self.source,unknown=True)
         code,inspection,_=self.call("inspect","-i",self.source)

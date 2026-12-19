@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from textual.widgets import Button, Checkbox, Input, OptionList, ProgressBar, Select, SelectionList, Static
 
-from signal_export_beautifier.tui import create_app, _local_label, _picker_directory, main as tui_main, run_cli
+from signal_export_beautifier.tui import create_app, _local_label, _picker_directory, _picker_existing_folder, main as tui_main, run_cli
 from signal_export_beautifier.securefs import SecureRoot
 from signal_export_beautifier.pathrules import UnsafePathError
 from signal_export_beautifier.generation import build_archive, verify_current
@@ -142,6 +142,98 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"picker-use")
             await self.press(app,pilot,"verify-view")
             self.assertIn("Verified: verify-view",app.status_message)
+
+    async def test_role_picker_and_failed_output_keep_selection(self):
+        fixture(self.source)
+        build_archive(self.source,self.archive)
+        self.view.mkdir()
+        unrelated=self.view/"keep.txt"
+        unrelated.write_bytes(b"keep")
+        app=create_app()
+        async with app.run_test(size=(110,45)) as pilot:
+            app.query_one("#workflow",Select).value="archive"
+            await pilot.pause()
+            self.set_paths(app)
+            # A finished-output picker must not accept an archive root.
+            app.query_one("#view",Input).value=str(self.archive)
+            picker=await self.open_picker(app,pilot,"view")
+            await self.press(app,pilot,"picker-use")
+            self.assertIs(app.screen,picker)
+            self.assertIn("existing folders",str(picker.query_one("#picker-error",Static).render()).lower())
+            await pilot.press("escape")
+            await pilot.pause()
+            app.query_one("#view",Input).value=str(self.view)
+            await self.press(app,pilot,"list")
+            await self.press(app,pilot,"all")
+            chats=app.query_one("#chats",SelectionList)
+            selected=list(chats.selected)
+            self.assertEqual(len(selected),2)
+            await self.press(app,pilot,"preflight-view")
+            self.assertIn("destination-exists",app.result_history[0])
+            await self.press(app,pilot,"export")
+            self.assertEqual(chats.selected,selected)
+            self.assertEqual(unrelated.read_bytes(),b"keep")
+            app.query_one("#view",Input).value=str(self.archive/"new-view")
+            await self.press(app,pilot,"preflight-view")
+            self.assertIn("overlap",app.result_history[0])
+            self.assertFalse((self.archive/"new-view").exists())
+            self.assertEqual(chats.selected,selected)
+            app.query_one("#view",Input).value=str(self.base/"finished")
+            await self.press(app,pilot,"preflight-view")
+            self.assertIn("preflight-passed",app.result_history[0])
+            await self.press(app,pilot,"export")
+            self.assertEqual(verify_derivative(self.base/"finished").status,"valid-complete")
+            self.assertEqual(chats.selected,selected)
+            self.assertIsNone(_picker_existing_folder(self.base/"finished","view"))
+            self.assertIsNotNone(_picker_existing_folder(self.base/"finished","archive"))
+            # Wrong-role verification cannot return success.
+            app.query_one("#view",Input).value=str(self.archive)
+            await self.press(app,pilot,"verify-view")
+            self.assertIn("directory-role",app.result_history[0])
+
+    async def test_expanded_conversation_selection_and_emoji(self):
+        fixture(self.source)
+        title="\U0001f469\u200d\U0001f4bb \U0001f3f3\ufe0f\u200d\U0001f308"
+        raw=(self.source/"main.jsonl").read_bytes().splitlines()
+        rows=[json.loads(line) for line in raw]
+        rows[2]["recipient"]["contact"]={"profileGivenName":title,"futureField":"synthetic"}
+        (self.source/"main.jsonl").write_bytes(b"".join(json.dumps(row).encode()+b"\n" for row in rows))
+        build_archive(self.source,self.archive,best_effort=True)
+        app=create_app()
+        async with app.run_test(size=(100,40)) as pilot:
+            app.query_one("#workflow",Select).value="archive"
+            app.query_one("#best",Checkbox).value=True
+            await pilot.pause()
+            self.set_paths(app)
+            await self.press(app,pilot,"list")
+            chats=app.query_one("#chats",SelectionList)
+            self.assertEqual(chats.option_count,2)
+            self.assertIn(title,str(chats.get_option_at_index(0).prompt))
+            first=chats.get_option_at_index(0).value
+            chats.select(first)
+            await self.press(app,pilot,"expand-chats")
+            expanded=app.screen.query_one("#expanded-chats",SelectionList)
+            self.assertGreater(expanded.region.height, chats.region.height)
+            self.assertEqual(expanded.selected,[first])
+            await self.press(app,pilot,"expanded-all")
+            self.assertEqual(len(expanded.selected),2)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(chats.selected,[first])
+            await self.press(app,pilot,"expand-chats")
+            await self.press(app,pilot,"expanded-none")
+            expanded=app.screen.query_one("#expanded-chats",SelectionList)
+            expanded.select(first)
+            await self.press(app,pilot,"expanded-apply")
+            self.assertEqual(chats.selected,[first])
+            app.query_one("#format",Select).value="both"
+            await self.press(app,pilot,"export")
+            self.assertEqual(verify_derivative(self.view).status,"valid-incomplete")
+            data=(self.view/"messages.jsonl").read_bytes()
+            self.assertIn(b"selected synthetic body",data)
+            self.assertNotIn(b"UNSELECTED_CANARY",data)
+        self.assertEqual(_local_label(title),title)
+        self.assertEqual(_local_label("\u202e\x1b"+title),"  "+title)
 
     async def test_picker_unsafe_siblings_and_literal_names(self):
         fixture(self.source)
