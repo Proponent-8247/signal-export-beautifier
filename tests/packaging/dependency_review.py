@@ -5,15 +5,14 @@ user data, package contents, credentials or paths are sent to the database.
 """
 from __future__ import annotations
 
-from collections import defaultdict
 from email.parser import BytesParser
 from hashlib import sha256
 import json
-import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
 import tomllib
+from urllib.parse import urlsplit
 from urllib.request import Request,urlopen
 import zipfile
 
@@ -109,10 +108,7 @@ def request_json(url,body=None):
         return json.load(response)
 
 
-def main():
-    wheel_dir=Path(sys.argv[1])
-    output=Path(sys.argv[2])
-    output.mkdir(exist_ok=True)
+def collect_locks():
     locks={}
     for scope,filename in (("build","requirements-build.lock"),("test","requirements-browser.lock"),("optional-ui","requirements-tui.lock")):
         for name,(version,hashes) in locked(ROOT/filename).items():
@@ -129,28 +125,70 @@ def main():
     if (PYPROJECT["project"]["dependencies"] or set(optional)!={"tui"} or
             set(optional["tui"])!={f"{name}=={version}" for name,(version,_) in tui_lock.items()}):
         raise ValueError("core/optional dependency policy changed")
+    return locks
+
+
+def locked_wheels(release, hashes):
+    """Select every approved wheel hash, independent of the runner platform."""
+    selected={}
+    for item in release["urls"]:
+        digest=item["digests"]["sha256"]
+        if digest not in hashes:
+            continue
+        name=item["filename"]
+        url=urlsplit(item["url"])
+        if (item["packagetype"]!="bdist_wheel" or item.get("yanked") or
+                not re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl",name) or
+                url.scheme!="https" or url.netloc!="files.pythonhosted.org" or
+                url.path.rsplit("/",1)[-1]!=name or digest in selected):
+            raise ValueError("invalid locked wheel release entry")
+        selected[digest]=(name,item["url"])
+    if set(selected)!=hashes or len({name for name,_ in selected.values()})!=len(hashes):
+        raise ValueError("missing or ambiguous locked wheel")
+    return selected
+
+
+def acquire_all(wheel_dir, locks):
+    wheel_dir.mkdir(exist_ok=False)
+    for name,(version,hashes,_) in sorted(locks.items()):
+        release=request_json(f"https://pypi.org/pypi/{name}/{version}/json")
+        for digest,(filename,url) in sorted(locked_wheels(release,hashes).items()):
+            with urlopen(url,timeout=120) as response:
+                if urlsplit(response.geturl()).netloc!="files.pythonhosted.org":
+                    raise ValueError("unexpected wheel download origin")
+                data=response.read()
+            if sha256(data).hexdigest()!=digest:
+                raise ValueError("locked wheel digest mismatch")
+            with (wheel_dir/filename).open("xb") as stream:
+                stream.write(data)
+
+
+def review_wheels(wheel_dir, locks):
     components=[]
     observed=set()
     review=[]
     queries=set()
     dependencies=[]
     for path in sorted(wheel_dir.glob("*.whl")):
+        digest=sha256(path.read_bytes()).hexdigest()
+        if digest not in {h for _,hashes,_ in locks.values() for h in hashes}:
+            raise ValueError("dependency wheel not in exact lock")
         (name,version,licenses,requirements),nested=metadata(path)
         expected,hashes,scope=locks[name]
-        digest=sha256(path.read_bytes()).hexdigest()
-        if version!=expected or digest not in hashes or name in observed:
+        if version!=expected or digest not in hashes or (name,digest) in observed:
             raise ValueError("dependency wheel not in exact lock")
-        observed.add(name)
+        observed.add((name,digest))
         queries.add((name,version))
         if not licenses or not set(licenses)<=EXPECTED_LICENSES.get(name,set()):
-            review.append({"name":name,"licenses":licenses,"reason":"unreviewed-license-metadata"})
-        components.append({"type":"library","bom-ref":f"pkg:pypi/{name}@{version}",
+            review.append({"name":name,"wheel":path.name,"sha256":digest,"licenses":licenses,"reason":"unreviewed-license-metadata"})
+        parent=f"pkg:pypi/{name}@{version}#wheel/{digest}"
+        components.append({"type":"library","bom-ref":parent,
                            "name":name,"version":version,"purl":f"pkg:pypi/{name}@{version}",
                            "scope":"optional" if "optional-ui" in scope else "excluded","hashes":[{"alg":"SHA-256","content":digest}],
                            "licenses":[{"license":{"name":v}} for v in licenses],
                            "properties":[{"name":"seb:dependency-role","value":scope},
+                                         {"name":"seb:wheel-filename","value":path.name},
                                          {"name":"seb:requires-dist","value":json.dumps(requirements)}]})
-        parent=f"pkg:pypi/{name}@{version}"
         refs=[]
         for location,metadata_hash,(vn,vv,vl,vr) in nested:
             ref=f"{parent}#vendored/{location}"
@@ -170,8 +208,22 @@ def main():
                                              {"name":"seb:requires-dist","value":json.dumps(vr)}]})
             dependencies.append({"ref":ref,"dependsOn":[]})
         dependencies.append({"ref":parent,"dependsOn":refs})
-    if observed!=locks.keys():
+    expected={(name,h) for name,(_,hashes,_) in locks.items() for h in hashes}
+    if observed!=expected:
         raise ValueError("incomplete dependency wheel inventory")
+    return components, dependencies, queries, review
+
+
+def main():
+    wheel_dir=Path(sys.argv[1])
+    output=Path(sys.argv[2])
+    output.mkdir(exist_ok=True)
+    locks=collect_locks()
+    if sys.argv[3:]==["--download"]:
+        acquire_all(wheel_dir,locks)
+    elif sys.argv[3:]:
+        raise ValueError("unexpected arguments")
+    components,dependencies,queries,review=review_wheels(wheel_dir,locks)
     app={"type":"application","bom-ref":f"pkg:pypi/signal-export-beautifier@{VERSION}",
          "name":"signal-export-beautifier","version":VERSION,
          "purl":f"pkg:pypi/signal-export-beautifier@{VERSION}",
@@ -193,7 +245,8 @@ def main():
             findings.append({"package":name,"version":version,"id":item["id"]})
     report={"queried_versions":[{"name":n,"version":v} for n,v in versions],
             "database":"OSV PyPI exact-version query","findings":findings,"license_review":review,
-            "scope":"locked Python build/test/optional UI wheels and nested vendored distributions with metadata; core runtime dependency set empty",
+            "scope":"every hash-locked Python build/test/optional UI wheel (all platforms) and nested vendored distributions with metadata; core runtime dependency set empty",
+            "wheel_count":sum(len(hashes) for _,hashes,_ in locks.values()),
             "limitations":["Browser binaries and runner toolchain are external test infrastructure.",
                            "GitHub Actions pins are reviewed separately; this is not a source-code vulnerability scan.",
                            "Metadata-based license review covers locked build/test and optional UI wheels. Dependencies are installed separately, not bundled in the product; LGPL autocommand is build-only."]}
