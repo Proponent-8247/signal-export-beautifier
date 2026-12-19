@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tomllib
 
@@ -51,6 +52,10 @@ def main():
     assert marker.read_bytes()==original
     # Reject broken imports even when distribution metadata and marker survive.
     py=target/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+    actual=subprocess.check_output([str(py),"-I","-c","import sys; print('.'.join(map(str,sys.version_info[:2])))"],text=True).strip()
+    expected=".".join(map(str,sys.version_info[:2]))
+    assert actual==expected, f"Launcher selected Python {actual}, expected {expected}"
+    print(f"Launcher initialized with CPython {actual}")
     module=Path(subprocess.check_output([str(py),"-I","-c","import textual;print(textual.__path__[0])"],text=True).strip())
     renamed=module.with_name("textual-disabled")
     module.rename(renamed)

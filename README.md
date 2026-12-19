@@ -6,7 +6,7 @@ A local, offline viewer and preservation tool for existing Signal Desktop export
 
 ## Installation
 
-CPython 3.11–3.14 on Linux or Windows. No third-party packages for the archival engine or noninteractive CLI, and no Node.js. The optional Textual builder replaces the legacy interactive prompts; the unsafe legacy renderer is not included. Start the builder directly from the checkout. On first launch, a local isolated environment is initialized; subsequent launches use it without network access or package installation.
+CPython 3.11 or newer on Linux or Windows. The CI qualification matrix covers 3.11–3.15; newer versions may be tried but are not certified until tested. The optional builder still requires compatible locked dependencies. No third-party packages for the archival engine or noninteractive CLI, and no Node.js. The optional Textual builder replaces the legacy interactive prompts; the unsafe legacy renderer is not included. Start the builder directly from the checkout. On first launch, a local isolated environment is initialized; subsequent launches use it without network access or package installation.
 
 **Windows:** double-click `start.cmd`, or run `.\start.cmd` in PowerShell or Command Prompt.
 
@@ -80,4 +80,4 @@ Long messages are rendered in full when the source contains the full inline body
 
 The viewer orders root messages by their exact known UTC timestamps (ties retain source order; unknown timestamps appear last). Machine-readable JSONL retains source order and revision structure. Combined search filters must match the same root or revision record. Matching revisions have direct navigation; the gallery uses verified per-record attachment counts and loads only the chunks needed for the requested page.
 
-In the Media & attachments view, select Images to browse all selected images sequentially, across gallery pages. Preview controls provide previous/next, actual-size/fit and keyboard arrows in the control panel. Only user-requested media is decoded; original downloads remain available. Launchers probe CPython 3.11-3.14 and fall back to supported installations, or accept an explicit `SEB_PYTHON` executable path. Environment readiness checks now import and construct the terminal app without launching it.
+In the Media & attachments view, select Images to browse all selected images sequentially, across gallery pages. Preview controls provide previous/next, actual-size/fit and keyboard arrows in the control panel. Only user-requested media is decoded; original downloads remain available. Launchers accept CPython 3.11 or newer and fall back to supported installations (including versioned Python 3.15), or accept an explicit `SEB_PYTHON` executable path. Environment readiness checks now import and construct the terminal app without launching it.

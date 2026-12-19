@@ -188,6 +188,7 @@ def inspect_wheel(path):
         expected={f'{v};extra=="tui"' for v in PROJECT["optional-dependencies"]["tui"]}
         require({v.replace(" ","") for v in meta.get_all("Requires-Dist",[])}==expected,
                 "unexpected dependency or missing optional lock metadata")
+        require(meta["Requires-Python"]==">=3.11","unexpected Python compatibility metadata")
         require(meta["License-Expression"]=="MIT","unexpected license")
         rows=list(csv.reader(io.StringIO(archive.read(dist+"RECORD").decode("utf-8"))))
         require(len(rows)==len(names) and {r[0] for r in rows}==set(names),"invalid RECORD inventory")
