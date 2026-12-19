@@ -185,6 +185,7 @@ _REASON_HELP={
     "uninterpreted-fields":"Record contains unsupported fields",
     "unsupported-enum-value":"Record uses a value not supported by the adapter",
     "unsupported-source-profile":"Metadata or backup header format unsupported",
+    "missing-metadata-version":"Local metadata has no version; stream interpretation is incomplete even if individual records validate",
     "unsupported-header-or-metadata-fields":"Metadata/header contains unsupported fields",
     "duplicate-native-id":"Duplicate source record identity",
     "unclassified-incomplete":"Incomplete record has no specific diagnostic",
@@ -216,7 +217,9 @@ def result_lines(command,code,result,failure=None):
         lines.append("Source profile: metadata="+safe_version(profile.get("metadata_version"))+
                      "; header="+safe_version(profile.get("header_version"))+
                      " (expected integer:1 / decimal-string:1)")
-        if profile.get("supported") is False:
+        if profile.get("recoverable") is True:
+            lines.append("Local metadata version absent. Version-1 stream records are checked individually; strict publication refused. Explicit best effort required.")
+        elif profile.get("supported") is False:
             lines.append("Unsupported source profile: raw preservation only; best effort cannot interpret its conversations.")
     if type(result.get("files")) is int and type(result.get("bytes")) is int:
         lines.append(f"Inventory: {result['files']:,} files; {result['bytes']/1048576:,.1f} MiB")
@@ -244,6 +247,8 @@ def result_lines(command,code,result,failure=None):
         lines.append("Media statuses: "+", ".join(f"{k}={v:,}" for k,v in sorted(media.items())))
     elif command in {"inspect","plan"}:
         lines.append("Media attachment resolution is checked during build, not inspection.")
+    if isinstance(result.get("conversation_ids"),list):
+        lines.append(f"Conversation candidates: {len(result['conversation_ids']):,}")
     if isinstance(result.get("conversations"),list):
         lines.append(f"Conversations: {len(result['conversations']):,}")
     if isinstance(result.get("candidates"),list):

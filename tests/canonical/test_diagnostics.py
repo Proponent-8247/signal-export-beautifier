@@ -107,6 +107,13 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIn("header=unknown",profile)
         self.assertNotIn("SECRET_CANARY",profile)
         self.assertIn("raw preservation only",profile)
+        recovered="\n".join(result_lines("inspect",3,{"status":"inspected","source_profile":{
+            "metadata_version":"missing","header_version":"decimal-string:1","supported":False,"recoverable":True},
+            "conversation_ids":["PRIVATE_CANARY"]}))
+        self.assertIn("Explicit best effort required",recovered)
+        self.assertIn("Conversation candidates: 1",recovered)
+        self.assertNotIn("raw preservation only",recovered)
+        self.assertNotIn("PRIVATE_CANARY",recovered)
         self.assertIn("Verified raw preservation","\n".join(result_lines("build",3,{"status":"valid-incomplete"},"incomplete")))
 
     def test_named_home_rejected_without_traceback_or_path(self):

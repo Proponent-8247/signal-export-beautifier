@@ -34,6 +34,41 @@ class CliTests(unittest.TestCase):
         self.assertEqual(report["conversation_ids"],[])
         self.assertFalse(self.archive.exists())
 
+    def test_missing_metadata_version_end_to_end_best_effort(self):
+        fixture(self.source)
+        metadata=self.source/"metadata.json"
+        metadata.write_bytes(b'{"other":"PRIVATE_METADATA_CANARY"}')
+        source_before=(metadata.read_bytes(),(self.source/"main.jsonl").read_bytes())
+        code,report,_=self.call("inspect","-i",self.source)
+        self.assertEqual(code,3)
+        self.assertTrue(report["source_profile"]["recoverable"])
+        self.assertEqual(report["incomplete_reasons"],{"missing-metadata-version":1})
+        self.assertEqual(report["incomplete_records"],1)
+        self.assertEqual(len(report["conversation_ids"]),1)
+        code,strict,_=self.call("build","-i",self.source,"-o",self.archive)
+        self.assertEqual(code,3)
+        self.assertEqual(strict["status"],"refused-incomplete")
+        self.assertFalse((self.archive/"CURRENT").exists())
+        code,built,_=self.call("build","-i",self.source,"-o",self.archive,"--best-effort")
+        self.assertEqual(code,3)
+        self.assertEqual(built["status"],"valid-incomplete")
+        self.assertEqual(self.call("verify","-i",self.archive)[0],3)
+        code,listed,_=self.call("list","-i",self.archive)
+        self.assertEqual(code,3)
+        self.assertEqual(len(listed["conversations"]),1)
+        self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--all-chats",
+                                   "--original-source",self.source)[0],3)
+        self.assertFalse(self.view.exists())
+        code,exported,_=self.call("export","-i",self.archive,"-o",self.view,"--all-chats",
+                                  "--original-source",self.source,"--format","both","--best-effort")
+        self.assertEqual(code,3)
+        self.assertEqual(exported["status"],"valid-incomplete")
+        self.assertEqual(self.call("verify","-i",self.view)[0],3)
+        data=(self.view/"messages.jsonl").read_bytes()
+        self.assertIn(b"synthetic",data)
+        self.assertNotIn(b"PRIVATE_METADATA_CANARY",data)
+        self.assertEqual((metadata.read_bytes(),(self.source/"main.jsonl").read_bytes()),source_before)
+
     def test_end_to_end_noninteractive(self):
         fixture(self.source)
         status,plan,_=self.call("plan","-i",self.source,"-o",self.archive)

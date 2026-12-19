@@ -48,6 +48,28 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(reader.profile["metadata_version"],"other-string")
         self.assertNotIn("PRIVATE_CANARY",str(reader.profile))
 
+    def test_missing_local_version_recovers_only_known_stream(self):
+        for metadata in (b'{}',b'{"other":"PRIVATE_CANARY"}'):
+            with self.subTest(metadata=metadata):
+                reader,records=self.scan(metadata=metadata)
+                self.assertEqual(reader.profile,{"metadata_version":"missing","header_version":"decimal-string:1",
+                                                 "supported":False,"recoverable":True})
+                self.assertEqual(records[0].disposition,"unsupported")
+                self.assertEqual(records[0].diagnostics,("missing-metadata-version",))
+                self.assertEqual(records[0].raw.sha256,hashlib.sha256(metadata).hexdigest())
+                self.assertEqual(records[5].payload["body"],"  a\r\n\0  ")
+                self.assertEqual(records[7].disposition,"retained-unknown")
+                self.assertFalse(reader.summary.interpretation_complete)
+                self.assertNotIn("PRIVATE_CANARY",str(reader.profile))
+        for metadata,main in ((b'{"version":null}',MAIN),(b'{"version":2}',MAIN),
+                              (b'{"version":"1"}',MAIN),(b'[]',MAIN),(b'{',MAIN),
+                              (b'{}',MAIN.replace(b'"version":"1"',b'"version":"2"',1))):
+            with self.subTest(metadata=metadata):
+                reader,records=self.scan(metadata=metadata,main=main)
+                self.assertFalse(reader.profile["supported"])
+                self.assertNotIn("recoverable",reader.profile)
+                self.assertTrue(all(record.payload is None for record in records))
+
     def test_timestamp_units_and_invalid(self):
         self.assertEqual(timestamp({"dateSent": "0"}, "dateSent")["status"], "known")
         self.assertEqual(timestamp({}, "dateSent")["status"], "missing")

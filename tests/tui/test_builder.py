@@ -337,6 +337,31 @@ class BuilderTests(unittest.IsolatedAsyncioTestCase):
             await self.press(app,pilot,"verify-view")
             self.assertIn("Verified: verify-view",app.status_message)
 
+    async def test_quick_recovers_missing_metadata_only_with_explicit_best_effort(self):
+        fixture(self.source)
+        (self.source/"metadata.json").write_bytes(b'{}')
+        app=create_app()
+        async with app.run_test(size=(100,40)) as pilot:
+            self.set_paths(app)
+            await self.press(app,pilot,"inspect")
+            self.assertIn("Conversation candidates: 2",app.result_history[0])
+            self.assertIn("missing-metadata-version",app.result_history[0])
+            await self.press(app,pilot,"prepare")
+            self.assertIsNone(app.quick_workspace)
+            app.query_one("#best",Checkbox).value=True
+            await self.press(app,pilot,"prepare")
+            self.assertIsNotNone(app.quick_workspace,app.status_message)
+            self.assertEqual(app.query_one("#chats",SelectionList).option_count,2)
+            self.assertTrue(app.listing[2])
+            app.query_one("#chats",SelectionList).select(app.query_one("#chats",SelectionList).get_option_at_index(0).value)
+            app.query_one("#format",Select).value="both"
+            await self.press(app,pilot,"export")
+            self.assertEqual(verify_derivative(self.view).status,"valid-incomplete")
+            self.assertIsNone(app.quick_workspace)
+            self.assertIn(b"selected synthetic body",(self.view/"messages.jsonl").read_bytes())
+            self.assertNotIn(b"UNSELECTED_CANARY",(self.view/"messages.jsonl").read_bytes())
+            self.assertEqual((self.source/"metadata.json").read_bytes(),b'{}')
+
     async def test_quick_refuses_overlap_and_incomplete_then_discards(self):
         fixture(self.source,unknown=True)
         app=create_app()

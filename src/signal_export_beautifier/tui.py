@@ -890,7 +890,8 @@ def create_app(trace=None, report_path=None, troubleshooting=False):
             code,result=await self.execute_cli(["plan","-i",str(source),"-o",archive])
             if result is None or code not in {0,3} or (code==3 and not best):
                 raise ValueError("Plan refused or incomplete; review source and best-effort option.")
-            if (result.get("source_profile") or {}).get("supported") is False:
+            profile=result.get("source_profile") or {}
+            if profile.get("supported") is False and not (best and profile.get("recoverable") is True):
                 raise ValueError("Unsupported source profile; Quick cannot produce interpreted conversations.")
             self.operation_step="(step 2/3: build)"
             code,built=await self.execute_cli(["build","-i",str(source),"-o",archive,

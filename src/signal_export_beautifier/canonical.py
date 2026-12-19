@@ -15,8 +15,8 @@ import re
 from typing import Any, BinaryIO, Iterator
 
 SCHEMA_VERSION = "v1.0.0"
-ADAPTER_ID = "desktop-plaintext-v1"
-ADAPTER_VERSION = "v1.0.0"
+ADAPTER_ID = "desktop-plaintext-v1.1.0"
+ADAPTER_VERSION = "v1.1.0"
 MAX_UINT64 = 2**64 - 1
 DECIMAL_ID = re.compile(r"(?:0|[1-9][0-9]{0,19})\Z")
 
@@ -1012,10 +1012,13 @@ class CanonicalReader:
         if len(metadata_raw) != metadata_entry.length or sha256(metadata_raw).hexdigest() != metadata_entry.sha256:
             raise SourceChangedError("metadata stream changed")
         metadata = None
+        metadata_missing = False
         try:
             metadata = _object(decode_json(metadata_raw))
             metadata_ok = type(metadata.get("version")) is int and metadata["version"] == 1
-            metadata_error = None if metadata_ok else "unsupported-metadata-version"
+            metadata_missing = "version" not in metadata
+            metadata_error = (None if metadata_ok else "missing-metadata-version" if metadata_missing
+                              else "unsupported-metadata-version")
         except InvalidRecord as exc:
             metadata_ok = False
             metadata_error = str(exc)
@@ -1026,10 +1029,16 @@ class CanonicalReader:
             header_ok = header.get("version") == "1"
         except InvalidRecord:
             header_ok = False
-        compatible = metadata_ok and header_ok
+        # Signal versions the local wrapper separately from the BackupInfo stream.
+        # An absent wrapper version permits only explicitly incomplete recovery.
+        supported = metadata_ok and header_ok
+        recoverable = metadata_missing and header_ok
+        compatible = supported or recoverable
         self.profile={"metadata_version":_version_description(metadata),
-                      "header_version":_version_description(header),"supported":compatible}
-        metadata_disposition = ("interpreted" if compatible and metadata.keys() == {"version"} else
+                      "header_version":_version_description(header),"supported":supported}
+        if recoverable:
+            self.profile["recoverable"] = True
+        metadata_disposition = ("interpreted" if supported and metadata.keys() == {"version"} else
                                 "malformed" if metadata is None else "unsupported")
         diagnostics = () if metadata_disposition == "interpreted" else (
             metadata_error or "unsupported-header-or-metadata-fields",)
