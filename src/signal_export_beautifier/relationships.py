@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter
+import base64
+import binascii
 from copy import deepcopy
 from dataclasses import replace
 from typing import Any, Iterable
@@ -19,6 +21,23 @@ def _messages(payload: dict[str, Any], *, context_only=False):
         yield from _messages(revision, context_only=context_only)
 
 
+def _service_key(kind, value):
+    if kind != "service":
+        return kind,value
+    # libsignal's standard variable-width ServiceId: 16-byte ACI or 0x01 + 16-byte PNI.
+    try:
+        raw=base64.b64decode(value,validate=True)
+        if base64.b64encode(raw).decode("ascii")!=value:
+            return None
+    except (ValueError,TypeError,binascii.Error):
+        return None
+    if len(raw)==16:
+        return "aci",value
+    if len(raw)==17 and raw[0]==1:
+        return "pni",base64.b64encode(raw[1:]).decode("ascii")
+    return None
+
+
 class RelationshipIndex:
     """A derived index containing identity counts and exact quote candidates.
 
@@ -30,6 +49,7 @@ class RelationshipIndex:
         self.namespace = namespace
         self._entities: Counter[str] = Counter()
         self._recipient_kinds: dict[str, str | None] = {}
+        self._call_ids: Counter[str] = Counter()
         self._services: dict[tuple[str,str], tuple[str,int]] = {}
         self._conversation_by_recipient: dict[str, tuple[str, int]] = {}
         self._targets: dict[tuple[str, str, str], tuple[str, int]] = {}
@@ -68,6 +88,8 @@ class RelationshipIndex:
                         self._add(self._services,(service,value),entity)
         if record.kind == "chat":
             self._add(self._conversation_by_recipient, payload["recipient_id"], entity)
+        if record.kind == "adHocCall":
+            self._call_ids[payload["call_id"]] += 1
         if record.kind == "chatItem":
             for item in _messages(payload, context_only=True):
                 if item is not payload:
@@ -183,6 +205,12 @@ class RelationshipIndex:
         if record.kind == "adHocCall":
             payload["recipient_ref"] = f"{self.namespace}:recipient:{payload['recipient_id']}"
             self._required(payload, "recipient_ref", "recipient_status", diagnostics)
+            if payload["recipient_status"]=="resolved" and self._recipient_kinds.get(payload["recipient_ref"])!="callLink":
+                payload["recipient_status"]="invalid-kind"
+                diagnostics.add("call-link-recipient-invalid-kind")
+            payload["call_identity_status"]="resolved" if self._call_ids[payload["call_id"]]==1 else "ambiguous"
+            if payload["call_identity_status"]!="resolved":
+                diagnostics.add("duplicate-native-call-id")
         if record.kind == "chatItem":
             for item in _messages(payload):
                 self._required(item, "conversation_ref", "conversation_status", diagnostics)
@@ -206,7 +234,7 @@ class RelationshipIndex:
                         self._resolve_event_target(event, item, diagnostics)
                     for update in event.get("updates", []):
                         for actor in update["actors"]:
-                            candidate,count = self._services.get((actor["service_kind"],actor["service_id"]),("",0))
+                            candidate,count = self._services.get(_service_key(actor["service_kind"],actor["service_id"]),("",0))
                             state = self._status(candidate) if count==1 else "ambiguous" if count>1 else "unresolved"
                             actor["recipient_status"] = state
                             actor["recipient_ref"] = candidate if state=="resolved" else None

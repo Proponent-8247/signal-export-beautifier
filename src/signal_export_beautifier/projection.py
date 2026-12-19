@@ -15,10 +15,10 @@ HEX_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 KNOWN_VARIANTS = {"standardMessage", "contactMessage", "stickerMessage",
                   "remoteDeletedMessage", "updateMessage", "paymentNotification",
                   "giftBadge", "viewOnceMessage", "directStoryReplyMessage", "poll",
-                  "adminDeletedMessage"}
+                  "adminDeletedMessage", "adHocCall"}
 EVENT_TYPES = {"simpleUpdate", "groupChange", "expirationTimerChange", "profileChange",
                "threadMerge", "sessionSwitchover", "individualCall", "groupCall",
-               "learnedProfileChange", "pollTerminate", "pinMessage", "adminDeletedMessage"}
+               "learnedProfileChange", "pollTerminate", "pinMessage", "adminDeletedMessage", "adHocCall"}
 SIGNATURES = {"png", "jpeg", "gif", "webp", "pdf", "ogg", "mp3", "iso-base-media", "wav", "ebml", "unknown"}
 
 
@@ -44,6 +44,10 @@ class ProjectionPolicy:
             raise ValueError("redactions must be nonempty strings")
         if self.redact_literals and self.include_media:
             raise ValueError("literal redaction cannot sanitize media")
+
+
+def call_link_conversation(namespace, recipient_id):
+    return f"{namespace}:call-link:{recipient_id}"
 
 
 def _eligible_revisions(payload: dict[str, Any]):
@@ -188,7 +192,27 @@ class Projection:
             payload = record.payload
             if not payload:
                 continue
-            if record.kind == "chat" and payload.get("entity_id") in self._selected:
+            if record.kind=="recipient" and payload.get("variant")=="callLink":
+                key=call_link_conversation(record.namespace,payload["source_id"])
+                if key in self._selected:
+                    if key in self._chat_peers:
+                        raise ValueError("ambiguous selected call link")
+                    self._chat_peers[key]=payload["entity_id"]
+                    self._add_recipient(payload["entity_id"])
+                    if record.disposition!="interpreted":
+                        self._warnings.add("selected-call-link-incomplete")
+            elif record.kind=="adHocCall":
+                key=call_link_conversation(record.namespace,payload["recipient_id"])
+                if key in self._selected:
+                    if record.disposition!="interpreted" or payload.get("recipient_status")!="resolved":
+                        self._warnings.add("selected-call-history-incomplete")
+                    if payload.get("recipient_status")=="resolved":
+                        self._counts[key]+=1
+                        entity=payload["entity_id"]
+                        if entity in self._message_ids:
+                            raise ValueError("duplicate selected call identity")
+                        self._message_ids[entity]=f"message-{len(self._message_ids)+1}"
+            elif record.kind == "chat" and payload.get("entity_id") in self._selected:
                 chat = payload["entity_id"]
                 if chat in self._chat_peers:
                     raise ValueError("ambiguous selected conversation")
@@ -416,10 +440,25 @@ class Projection:
         result["revisions"] = [self._message(v, local_chat) for v in _eligible_revisions(item)]
         return result
 
+    def _call(self, record, key):
+        item=record.payload
+        event={"type":"adHocCall", "started":_time(item["started"])}
+        if item.get("state") in {"UNKNOWN_STATE","GENERIC"}:
+            event["state"]=item["state"]
+        return {"id":self._message_ids[item["entity_id"]], "conversation_id":self._selected[key],
+                "author_id":None, "sent":_time(item["started"]), "direction":None,
+                "variant":"adHocCall", "body":None, "body_ranges":[], "reactions":[],
+                "attachments":[], "revisions":[], "quote":None, "event":event,
+                "interpretation":"complete" if record.disposition=="interpreted" else "incomplete"}
+
     def messages(self) -> Iterator[dict[str, Any]]:
         for record in self._replay():
             payload = record.payload
-            if record.kind == "chatItem" and payload and payload.get("conversation_ref") in self._selected:
+            if record.kind=="adHocCall" and payload:
+                key=call_link_conversation(record.namespace,payload["recipient_id"])
+                if key in self._selected and payload.get("recipient_status")=="resolved":
+                    yield self._call(record,key)
+            elif record.kind == "chatItem" and payload and payload.get("conversation_ref") in self._selected:
                 result = self._message(payload, self._selected[payload["conversation_ref"]])
                 result["interpretation"] = "complete" if record.disposition == "interpreted" else "incomplete"
                 yield result

@@ -937,7 +937,8 @@ class CanonicalReader:
             _fields(obj, {"callId", "recipientId", "state", "callTimestamp"}, diagnostics)
             payload = {"entity_id": entity, "call_id": _identifier(obj, "callId"),
                        "recipient_id": _identifier(obj, "recipientId"),
-                       "state": obj.get("state"), "started": timestamp(obj, "callTimestamp")}
+                       "state": _enum_value(obj.get("state"), ("UNKNOWN_STATE", "GENERIC"), diagnostics), "started": timestamp(obj, "callTimestamp")}
+            _typed_fields(obj, {"state": "enum"}, diagnostics)
             _check_timestamp(payload["started"], diagnostics, required=True)
         else:
             return kind, "unsupported", None, ("uninterpreted-frame",)

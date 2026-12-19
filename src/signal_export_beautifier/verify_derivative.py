@@ -89,6 +89,11 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
     _time(row["sent"])
     require(row["direction"] in {None,"incoming","outgoing","directionless"} and
             _string(row["variant"]) and (row["body"] is None or _string(row["body"])), "invalid message")
+    if row["variant"]=="adHocCall":
+        require(not nested and row["author_id"] is None and row["direction"] is None
+                and row["body"] is None and not any(row[k] for k in ("body_ranges","reactions","attachments","revisions","quote"))
+                and isinstance(row.get("event"),dict) and row["event"].get("type")=="adHocCall"
+                and row["event"].get("started")==row["sent"], "invalid standalone call record")
     for key in ("received","server_sent"):
         if key in row:
             require(header["mode"] == "private-viewer", "private timestamp in share")
@@ -97,7 +102,7 @@ def _message(row, chat, recipients, ids, refs, blobs, header, *, nested=False):
             (not nested and row.get("interpretation") in {"complete","incomplete"}), "invalid interpretation")
     if header["complete"]:
         require(nested or row["interpretation"]=="complete", "complete derivative contains incomplete message")
-        require(row["author_id"] is not None, "complete derivative contains unresolved author")
+        require(row["author_id"] is not None or row["variant"]=="adHocCall", "complete derivative contains unresolved author")
     for key in ("body_ranges","reactions","attachments","revisions"):
         require(isinstance(row[key], list), "invalid message array")
     for r in row["body_ranges"]:

@@ -105,3 +105,23 @@ class CliTests(unittest.TestCase):
         with patch("sys.stdin",io.StringIO(json.dumps([chat]))):
             self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--chat-stdin",
                                        "--original-source",self.source)[0],0)
+
+    def test_standalone_call_listing_and_both_derivatives(self):
+        self.source.mkdir()
+        (self.source/"metadata.json").write_bytes(b'{"version":1}')
+        rows=[{"version":"1"},{"recipient":{"id":"5","callLink":{"name":"Synthetic room","rootKey":"PRIVATE_KEY_CANARY"}}},
+              {"adHocCall":{"callId":"1","recipientId":"5","state":"GENERIC","callTimestamp":"123"}}]
+        (self.source/"main.jsonl").write_text("".join(json.dumps(row)+"\n" for row in rows),encoding="utf-8")
+        self.assertEqual(self.call("build","-i",self.source,"-o",self.archive)[0],0)
+        _,listed,_=self.call("list","-i",self.archive,"--labels")
+        self.assertEqual(len(listed["conversations"]),1)
+        self.assertTrue(listed["conversations"][0]["id"].endswith(":call-link:5"))
+        self.assertEqual(listed["conversations"][0]["label"],"Synthetic room")
+        self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--all-chats",
+                                   "--original-source",self.source,"--format","both")[0],0)
+        row=json.loads((self.view/"messages.jsonl").read_bytes())
+        self.assertEqual(row["event"]["type"],"adHocCall")
+        self.assertIsNone(row["author_id"])
+        for path in self.view.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"PRIVATE_KEY_CANARY",path.read_bytes())

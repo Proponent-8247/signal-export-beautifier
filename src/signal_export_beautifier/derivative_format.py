@@ -43,7 +43,7 @@ def search_entry(message, chunk, slot, labels):
             kinds.add("polls")
         if "event" in item:
             kinds.add("events")
-            if item["event"]["type"] in {"individualCall", "groupCall"}:
+            if item["event"]["type"] in {"individualCall", "groupCall", "adHocCall"}:
                 kinds.add("calls")
         for v in (item.get("body"), labels.get(item.get("author_id")), item.get("variant")):
             if isinstance(v, str):

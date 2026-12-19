@@ -14,7 +14,7 @@ from .generation import (IncompleteArchive, build_archive, inspect_recovery, ope
                          promote_generation, quarantine_generation, verify_current, _pointer)
 from .manifest import read_canonical, require
 from .private_workspace import PrivateDirectory
-from .projection import IncompleteProjection, ProjectionPolicy, _name
+from .projection import IncompleteProjection, ProjectionPolicy, _name, call_link_conversation
 from .relationships import RelationshipIndex
 from .securefs import SecureRoot, preflight_destination
 from .verify_archive import verify_projection_input
@@ -96,11 +96,18 @@ def _archive_chats(path, *, expected=None, labels=False):
                         if key:
                             require(key not in chats,"ambiguous conversation identity")
                             chats[key]=record.payload.get("recipient_ref") if record.payload.get("recipient_status")=="resolved" else None
-                    elif labels and record.kind=="recipient" and record.disposition=="interpreted":
+                    elif record.kind=="recipient":
                         key=record.payload.get("entity_id")
-                        if key:
+                        variant=record.payload.get("variant")
+                        if variant=="callLink" and key and record.payload.get("identity_status")=="resolved":
+                            link=call_link_conversation(record.namespace,record.payload["source_id"])
+                            require(link not in chats,"ambiguous call link")
+                            chats[link]=key
+                        if labels and key and record.disposition=="interpreted":
                             require(key not in profiles,"ambiguous recipient identity")
-                            profiles[key]=(record.payload.get("variant"),record.payload.get("profile"))
+                            profiles[key]=(variant,record.payload.get("profile"))
+                    elif record.kind=="adHocCall" and record.payload.get("recipient_status")=="resolved":
+                        counts[call_link_conversation(record.namespace,record.payload["recipient_id"])]+=1
                     elif record.kind=="chatItem":
                         counts[record.payload.get("conversation_ref")]+=1
         entries=[]

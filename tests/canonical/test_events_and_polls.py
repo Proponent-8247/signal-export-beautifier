@@ -131,3 +131,35 @@ class EventAndPollTests(unittest.TestCase):
                 {"groupMembershipAccessLevelChangeUpdate":{"accessLevel":99}}
             ]}}}}))
         self.assertEqual(records[-1].disposition,"unsupported")
+
+    def test_standalone_call_native_identity_and_service_id_resolution(self):
+        import base64
+        aci=base64.b64encode(bytes(range(16))).decode()
+        pni=base64.b64encode(bytes(range(16,32))).decode()
+        service=base64.b64encode(b"\x01"+bytes(range(16,32))).decode()
+        base=b"".join(LINES[:3])+frame({"recipient":{"id":"4","callLink":{"name":"Scoped call"}}})
+        base+=frame({"recipient":{"id":"5","contact":{"aci":aci,"pni":pni}}})
+        call={"adHocCall":{"callId":"9","recipientId":"4","state":1,"callTimestamp":"123"}}
+        group=msg("124","unused")
+        del group["chatItem"]["standardMessage"]
+        group["chatItem"]["updateMessage"]={"groupChange":{"updates":[
+            {"selfInvitedOtherUserToGroupUpdate":{"inviteeServiceId":service}}]}}
+        reader,records=scan(base+frame(call)+frame(group))
+        index=RelationshipIndex.build(reader.namespace,records)
+        resolved=[index.resolve(r) for r in records]
+        self.assertEqual(resolved[-2].disposition,"interpreted")
+        self.assertEqual(resolved[-2].payload["state"],"GENERIC")
+        self.assertEqual(resolved[-1].payload["event"]["updates"][0]["actors"][0]["recipient_status"],"resolved")
+        selection=reader.namespace+":call-link:4"
+        view=Projection(lambda:iter(resolved),ProjectionPolicy((selection,)),source_complete=True)
+        self.assertEqual(view.conversations[0]["title"],"Scoped call")
+        row=list(view.messages())[0]
+        self.assertEqual(row["variant"],"adHocCall")
+        self.assertIsNone(row["author_id"])
+        self.assertEqual(row["sent"]["utc_ms"],"123")
+        reader,records=scan(base+frame(call)+frame(call))
+        index=RelationshipIndex.build(reader.namespace,records)
+        self.assertTrue(all(index.resolve(r).disposition=="unsupported" for r in records[-2:]))
+        call["adHocCall"]["recipientId"]="1"
+        reader,records=scan(base+frame(call))
+        self.assertEqual(RelationshipIndex.build(reader.namespace,records).resolve(records[-1]).payload["recipient_status"],"invalid-kind")
