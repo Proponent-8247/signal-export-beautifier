@@ -278,8 +278,12 @@
       }
     }
   }
+  let historyChat=null,historyScroll=0;
   function showView(name,refresh=true) {
-    if(activeView!==name) {
+    const switched=activeView!==name;
+    const restore=switched&&name==="messages"&&historyChat===el("conversation").value;
+    if(switched) {
+      if(activeView==="messages"){historyChat=el("conversation").value;historyScroll=window.scrollY;}
       ++epoch;
       if(closePreview)closePreview();
       if(closeHistory)closeHistory();
@@ -294,7 +298,7 @@
       el("show-attachments").setAttribute("aria-pressed",String(name==="attachments"));
     }
     if(refresh) {
-      if(name==="messages")filters();
+      if(name==="messages")filters(!restore,null,restore?historyScroll:null);
       else if(name==="attachments")scanGallery();
       else renderProfiles();
     }
@@ -579,10 +583,11 @@
   function updateNav() {
     const pages=Math.max(1,Math.ceil(matches.length/pageSize));
     el("previous").disabled=page===0;el("next").disabled=page+1>=pages;
+    el("newest").disabled=!matches.length;
     el("page").max=pages;el("page").value=page+1;
     el("results").textContent=matches.length+" matching messages · Page "+(page+1)+" of "+pages;
   }
-  async function render(highlight=null) {
+  async function render(highlight=null,restoreScroll=null) {
     const token=++epoch;if(closePreview)closePreview();if(closeHistory)closeHistory();rows.replaceChildren();updateNav();
     const slice=matches.slice(page*pageSize,(page+1)*pageSize);
     const fragment=document.createDocumentFragment();
@@ -611,9 +616,10 @@
       if(token!==epoch)return;
       rows.replaceChildren(fragment);
       if(highlight){const target=document.getElementById(highlight);if(target){target.classList.add("highlight");target.scrollIntoView({block:"center"});target.tabIndex=-1;target.focus();}}
+      else if(restoreScroll!==null)window.scrollTo(0,restoreScroll);
     }catch(error){if(token===epoch)rows.replaceChildren(text("p","Unable to load a verified message page.","warning"));}
   }
-  function filters(reset=true,highlight=null) {
+  function filters(reset=true,highlight=null,restoreScroll=null) {
     try{setZone();el("zone").setCustomValidity("");}catch(error){el("zone").setCustomValidity("Use a valid IANA time zone");el("zone").reportValidity();return;}
     const query=el("query").value.toLocaleLowerCase(),chat=el("conversation").value,author=el("sender").value;
     const from=el("from-date").value,to=el("to-date").value,kind=el("kind").value;
@@ -634,8 +640,9 @@
       return match(r)||hits.length>0;
     });
     if(reset)page=0;
+    else page=Math.min(page,Math.max(0,Math.ceil(matches.length/pageSize)-1));
     if(highlight){const pos=matches.findIndex(r=>r.id===highlight||r.revision_ids.includes(highlight));if(pos>=0)page=Math.floor(pos/pageSize);}
-    render(highlight);
+    render(highlight,restoreScroll);
   }
   function jump(id) {
     const target=location.get(id);if(!target)return;
@@ -687,6 +694,13 @@
   el("query").addEventListener("keydown",event=>{if(event.key==="Enter")filters();});
   el("previous").addEventListener("click",()=>{if(page>0){page--;render();}});
   el("next").addEventListener("click",()=>{if((page+1)*pageSize<matches.length){page++;render();}});
+  el("newest").addEventListener("click",()=>{
+    if(!matches.length)return;
+    let pos=matches.length-1;
+    while(pos>0&&matches[pos].sent===null)pos--;
+    if(matches[pos].sent===null)pos=matches.length-1;
+    page=Math.floor(pos/pageSize);render(matches[pos].id);
+  });
   el("go").addEventListener("click",()=>{const value=Number(el("page").value);if(Number.isInteger(value)&&value>=1&&value<=Math.max(1,Math.ceil(matches.length/pageSize))){page=value-1;render();}});
   filters();
 })();

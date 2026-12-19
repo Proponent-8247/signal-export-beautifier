@@ -61,6 +61,17 @@ def main():
         renamed.rename(module)
     require(start(target,env={**os.environ,"SEB_PYTHON":str(py)}),True)
     require(start(target,env={**os.environ,"SEB_PYTHON":str(target/"nonexistent-python")}),False)
+    if os.name!="nt":
+        with tempfile.TemporaryDirectory(prefix="seb conflicting interpreters ") as name:
+            directory=Path(name)
+            unsupported=directory/"python3"
+            unsupported.write_text("#!/bin/sh\nexit 1\n",encoding="utf-8")
+            unsupported.chmod(0o700)
+            (directory/"python").symlink_to(py)
+            env={**os.environ,"PATH":str(directory)+os.pathsep+os.environ["PATH"]}
+            env.pop("SEB_PYTHON",None)
+            require(start(target,env=env),True)
+            assert marker.read_bytes()==original
     stale=json.loads(original)
     stale["fingerprint"]="0"*64
     altered=json.dumps(stale).encode("utf-8")

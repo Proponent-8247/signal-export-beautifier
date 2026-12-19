@@ -239,3 +239,20 @@ class DerivativeTests(unittest.TestCase):
         self.assertEqual(messages[-1]["revisions"][0]["audit"]["revision_path"],[1])
         self.assertTrue(messages[-1]["pin_details"]["never_expires"])
         self.assertNotIn(b"UNRELATED_REVISION",(self.destination/"messages.jsonl").read_bytes())
+
+    def test_rehashed_html_complete_derivative_rejects_incomplete_row(self):
+        from signal_export_beautifier.derivative_format import assignment
+        result=export_bundle(self.archive,self.destination,ProjectionPolicy((self.chat,)),formats=("html",),original_source=self.source)
+        path=self.destination/"chunk-0.js"
+        raw=path.read_bytes();prefix=b"window.SEB_CHUNK = "
+        self.assertTrue(raw.startswith(prefix))
+        block=json.loads(raw[len(prefix):-2]);block["messages"][0]["interpretation"]="incomplete"
+        altered=assignment("SEB_CHUNK",block);path.write_bytes(altered)
+        manifest_path=self.destination/"manifest.json";manifest=json.loads(manifest_path.read_bytes())
+        for entry in manifest["files"]:
+            if entry["path"]==path.name:entry.update(length=len(altered),sha256=sha256(altered).hexdigest())
+        manifest_path.write_bytes(wire(manifest))
+        self.assertEqual(verify_derivative(self.destination,expected_sha256=result.manifest_sha256).status,"invalid")
+        verdict=verify_derivative(self.destination)
+        self.assertEqual(verdict.status,"invalid")
+        self.assertIn("complete derivative contains incomplete message",verdict.reason)
