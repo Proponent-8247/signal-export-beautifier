@@ -39,7 +39,8 @@
   const sender = id => recipients.get(id) || "Unknown sender";
   let chatPage=0;
   const chatPageSize=100;
-  const initials=title=>title.trim().split(/\s+/u).slice(0,2).map(word=>Array.from(word)[0]||"").join("").toUpperCase()||"?";
+  const segmenter=new Intl.Segmenter(undefined,{granularity:"grapheme"});
+  const initials=title=>title.trim().split(/\s+/u).slice(0,2).map(word=>segmenter.segment(word)[Symbol.iterator]().next().value?.segment||"").join("").toUpperCase()||"?";
   function updateSidebar() {
     const focused=sidebar.contains(document.activeElement)?document.activeElement.dataset.conversation:null;
     const scroll=sidebar.scrollTop;
@@ -59,7 +60,6 @@
       button.addEventListener("click",()=>{
         el("conversation").value=c.id;
         showView(activeView);
-        sidebar.querySelectorAll(".chat-row").forEach(row=>row.setAttribute("aria-current",String(row.dataset.conversation===c.id)));
       });
       fragment.append(button);
     }

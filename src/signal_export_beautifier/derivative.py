@@ -149,7 +149,8 @@ def _reject_source_ancestors(parent):
 
 def output_folder_role(root):
     # Markers classify a location conservatively; they do not establish integrity.
-    names={name.casefold() for name in root.browse_names()}
+    # Do not discard ambiguous or unsafe marker names as the presentation picker does.
+    names={name.casefold() for name in root._verified_names(())}
     if {"metadata.json","main.jsonl"}<=names:
         return "source"
     if {"format","lock","generations"}<=names:

@@ -382,7 +382,7 @@ class MediaPreviewTests(unittest.TestCase):
         self.assertLessEqual(page.locator(".auto-media img,.auto-media video,.auto-media audio").count(),12)
         page.locator("#auto-media").uncheck()
         expect(page.locator(".auto-media img,.auto-media video,.auto-media audio")).to_have_count(0)
-        cards.nth(490).get_by_role("button",name="Preview Attachment 1",exact=True).click()
+        cards.nth(490).locator("button[data-preview]").click()
         expect(cards.nth(490).locator(".media-preview img")).to_have_js_property("naturalWidth",1,timeout=15000)
         page.locator("#auto-media").check()
         page.locator("#show-files").click()
