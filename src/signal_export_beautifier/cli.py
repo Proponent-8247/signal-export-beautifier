@@ -16,7 +16,7 @@ from .generation import (IncompleteArchive, build_archive, inspect_recovery, ope
                          promote_generation, quarantine_generation, verify_current, _pointer, preflight_archive_destination)
 from .manifest import read_canonical, require
 from .private_workspace import PrivateDirectory
-from .projection import IncompleteProjection, ProjectionPolicy, _name, call_link_conversation
+from .projection import IncompleteProjection, ProjectionPolicy, _name, call_link_conversation, conversation_sort_key
 from .relationships import RelationshipIndex
 from .securefs import SecureRoot, preflight_destination
 from .verify_archive import verify_projection_input
@@ -108,7 +108,7 @@ def _source_report(source, destination=None, *, full=False, progress=lambda _: N
                 "namespace":namespace,"dispositions":dict(counts),"incomplete_reasons":dict(reasons),
                 "incomplete_records":sum(v for k,v in counts.items() if k not in {"interpreted","blank"}),
                 "source_profile":reader.profile,
-                "conversation_ids":sorted(set(chats)),
+                "conversation_ids":sorted(set(chats),key=conversation_sort_key),
                 "interpretation_complete_before_media":counts.keys() <= {"interpreted","blank"}}
 
 
@@ -156,7 +156,7 @@ def _archive_chats(path, *, expected=None, labels=False, progress=lambda _: None
                     elif record.kind=="chatItem":
                         counts[record.payload.get("conversation_ref")]+=1
         entries=[]
-        for key in sorted(chats):
+        for key in sorted(chats,key=conversation_sort_key):
             item={"id":key,"message_count":counts[key]}
             if labels:
                 variant,profile=profiles.get(chats[key],(None,None))

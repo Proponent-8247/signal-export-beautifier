@@ -13,6 +13,7 @@
     for(const id of row.revision_ids)location.set(id,row);
   }
   const conversations = new Map(view.conversations.map(c => [c.id,c.title]));
+  const conversationLabel=id=>id?(conversations.get(id)||"Unknown conversation")+" ["+id+"]":"All conversations";
   const conversationRecords=new Map(view.conversations.map(c=>[c.id,c]));
   const pane=el("conversation-pane"), sidebar=el("conversation-list");
   const scrollPosition=()=>window.matchMedia("(min-width:701px)").matches?pane.scrollTop:window.scrollY;
@@ -46,7 +47,7 @@
     const scroll=sidebar.scrollTop;
     const chosen=el("conversation").value, search=el("conversation-search").value.trim().toLocaleLowerCase();
     const chats=[{id:"",title:"All conversations",message_count:view.header.message_count},
-      ...view.conversations].filter(c=>!search||c.title.toLocaleLowerCase().includes(search));
+      ...view.conversations].filter(c=>!search||c.title.toLocaleLowerCase().includes(search)||c.id.toLowerCase().includes(search));
     const pages=Math.max(1,Math.ceil(chats.length/chatPageSize));
     chatPage=Math.min(chatPage,pages-1);
     const fragment=document.createDocumentFragment();
@@ -55,7 +56,7 @@
       button.dataset.conversation=c.id;button.setAttribute("aria-current",String(c.id===chosen));
       const avatar=text("span",initials(c.title),"avatar");avatar.setAttribute("aria-hidden","true");
       const label=text("span","","chat-label");
-      label.append(text("strong",c.title),text("span",c.message_count+" messages","variant"));
+      label.append(text("strong",conversationLabel(c.id)),text("span",c.message_count+" messages","variant"));
       button.append(avatar,label);
       button.addEventListener("click",()=>{
         el("conversation").value=c.id;
@@ -70,7 +71,7 @@
     el("chat-previous").disabled=chatPage===0;el("chat-next").disabled=chatPage+1>=pages;
     el("chat-count").textContent=(chatPage+1)+" / "+pages;
     const current=conversationRecords.get(chosen);
-    el("chat-title").textContent=current?.title||"All conversations";
+    el("chat-title").textContent=conversationLabel(chosen);
     el("chat-avatar").textContent=initials(current?.title||"Signal archive");
     el("chat-subtitle").textContent=(current?.message_count??view.header.message_count)+" messages";
   }
@@ -287,7 +288,7 @@
     const {message:m,attachment:a}=entry;
     const card=text("article","","attachment-card");
     card.append(text("h3",a.label),
-      text("p",conversations.get(parent.conversation_id)||"Unknown conversation","sender"),
+      text("p",conversationLabel(parent.conversation_id),"sender"),
       text("p",sender(m.author_id)+" · "+stamp(m.sent),"time"));
     if(m.id!==parent.id)card.append(text("p","From revision history","variant"));
     if(a.state==="resolved"&&a.blob)card.append(text("p",a.blob.signature+" · "+a.blob.size+" bytes","variant"));
@@ -585,7 +586,7 @@
     const chats=view.conversations.filter(c=>!selected||c.id===selected);
     collection(host,"Conversations",chats,(target,chat)=>{
       const card=document.createElement("section");
-      card.append(text("h3",chat.title),text("p",chat.message_count+" history records","variant"));
+      card.append(text("h3",conversationLabel(chat.id)),text("p",chat.message_count+" history records","variant"));
       if(chat.settings)fieldList(card,chat.settings);
       const peer=recipientRecords.get(chat.recipient_id);
       if(peer)profileCard(card,peer,true);
@@ -603,7 +604,7 @@
       list.replaceChildren();
       if(!info.open)return;
       const add=(label,value)=>list.append(text("dt",label),text("dd",value==null?"Not available":value));
-      add("Scoped message ID",m.id);add("Conversation",conversations.get(m.conversation_id));
+      add("Scoped message ID",m.id);add("Conversation",conversationLabel(m.conversation_id));
       add("Sender",sender(m.author_id));add("Direction",m.direction);
       add("Record type",m.variant);add("Interpretation",m.interpretation||"See parent record");
       for(const [label,value] of [["Sent",m.sent],["Received",m.received],["Server sent",m.server_sent]]) {
@@ -772,7 +773,7 @@
   const updateSpoilers=()=>document.documentElement.classList.toggle("conceal-spoilers",spoilerToggle.checked);
   spoilerToggle.addEventListener("change",updateSpoilers);updateSpoilers();
   option(el("conversation"),"","All conversations");
-  for(const c of view.conversations)option(el("conversation"),c.id,c.title+" ("+c.message_count+")");
+  for(const c of view.conversations)option(el("conversation"),c.id,conversationLabel(c.id)+" ("+c.message_count+")");
   option(el("sender"),"","All senders");
   for(const r of view.recipients)option(el("sender"),r.id,r.label);
   el("notice").textContent=(view.header.complete?"Verified scoped view. ":"Incomplete interpretation. ")+view.header.notices.join(" ");

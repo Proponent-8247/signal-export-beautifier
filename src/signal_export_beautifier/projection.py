@@ -78,6 +78,13 @@ class ProjectionPolicy:
             raise ValueError("literal redaction cannot sanitize media")
 
 
+def conversation_sort_key(entity):
+    # Canonical IDs have normalized decimal suffixes, including full uint64 values.
+    prefix, _, number = entity.rpartition(":")
+    namespace, _, kind = prefix.rpartition(":")
+    return namespace, kind != "conversation", kind, len(number), number
+
+
 def call_link_conversation(namespace, recipient_id):
     return f"{namespace}:call-link:{recipient_id}"
 
@@ -175,7 +182,7 @@ class Projection:
         self._media = media or {}
         self._long_text_loader = long_text_loader
         self._long_text_states = {}
-        self._selected = {entity: f"chat-{i+1}" for i, entity in enumerate(sorted(policy.conversation_ids))}
+        self._selected = {entity: f"chat-{i+1}" for i, entity in enumerate(sorted(policy.conversation_ids, key=conversation_sort_key))}
         self._message_ids: dict[str, str] = {}
         self._recipient_ids: dict[str, str] = {}
         self._profiles: dict[str, tuple[str | None, dict[str, Any] | None]] = {}

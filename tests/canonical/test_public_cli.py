@@ -27,6 +27,33 @@ class CliTests(unittest.TestCase):
             status=main([str(v) for v in args])
         return status,json.loads(stdout.getvalue()) if stdout.getvalue() else None,stderr.getvalue()
 
+    def test_numeric_conversation_order_and_scoped_ids(self):
+        fixture(self.source)
+        ids=["1","6","25","61","100","1000","9007199254740992","9007199254740993","18446744073709551615"]
+        rows=[{"version":"1"},{"recipient":{"id":"1","self":{}}}]
+        for index,ident in enumerate(reversed(ids),start=2):
+            rows.extend([{"recipient":{"id":str(index),"contact":{"profileGivenName":"Contact "+str(index)}}},
+                         {"chat":{"id":ident,"recipientId":str(index)}},
+                         {"chatItem":{"chatId":ident,"authorId":"1","dateSent":str(index),
+                                      "outgoing":{},"standardMessage":{"text":{"body":"Synthetic message"}}}}])
+        (self.source/"main.jsonl").write_bytes(b"".join(wire(row) for row in rows))
+        code,inspection,_=self.call("inspect","-i",self.source)
+        self.assertEqual(code,0)
+        self.assertEqual([key.rsplit(":",1)[-1] for key in inspection["conversation_ids"]],ids)
+        self.assertEqual(self.call("build","-i",self.source,"-o",self.archive)[0],0)
+        code,listing,_=self.call("list","-i",self.archive,"--labels")
+        self.assertEqual(code,0)
+        self.assertEqual([row["id"].rsplit(":",1)[-1] for row in listing["conversations"]],ids)
+        self.assertEqual(self.call("export","-i",self.archive,"-o",self.view,"--all-chats",
+                                   "--original-source",self.source,"--format","both")[0],0)
+        raw=(self.view/"view.json").read_text(encoding="utf-8")
+        meta=json.loads(raw)
+        self.assertEqual([(c["id"],c["title"]) for c in meta["conversations"]],
+                         [(f"chat-{i+1}",row["label"]) for i,row in enumerate(listing["conversations"])])
+        self.assertNotIn(inspection["namespace"],raw)
+        self.assertNotIn(ids[-1],raw)
+        self.assertEqual(self.call("verify","-i",self.view)[0],0)
+
     def test_worker_count_cli_propagates_full_scan_and_recheck(self):
         fixture(self.source)
         from signal_export_beautifier.acquisition import map_files

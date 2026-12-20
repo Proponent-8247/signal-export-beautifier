@@ -2,7 +2,7 @@ import io
 import unittest
 from signal_export_beautifier.canonical import CanonicalReader, canonical_json
 from signal_export_beautifier.relationships import RelationshipIndex
-from signal_export_beautifier.projection import Projection, ProjectionPolicy, IncompleteProjection
+from signal_export_beautifier.projection import Projection, ProjectionPolicy, IncompleteProjection, conversation_sort_key
 from fixtures import METADATA
 from test_relationships import frame
 
@@ -31,6 +31,13 @@ def fixture():
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_conversation_sort_groups_call_links_and_keeps_exact_decimal_order(self):
+        ids=["n:call-link:10","n:conversation:100","n:conversation:6",
+             "n:call-link:2","n:conversation:1","n:conversation:25"]
+        self.assertEqual(sorted(ids,key=conversation_sort_key),
+                         ["n:conversation:1","n:conversation:6","n:conversation:25",
+                          "n:conversation:100","n:call-link:2","n:call-link:10"])
+
     def test_scope_canaries_and_no_raw_namespace(self):
         namespace, records = fixture()
         view = Projection(lambda: iter(records), ProjectionPolicy((namespace + ":conversation:10",)),
