@@ -1,4 +1,4 @@
-name: Draft dev43 testing archive
+name: Draft dev44 testing archive
 on:
   push:
     branches: [verify/dev23-test-release]
@@ -12,13 +12,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CANDIDATE: acecbe58a32f0b8d900b722d09dffbee15ee8bc1
-      TAG: v1.0.0.dev43-test
-      ROOT: signal-export-beautifier-1.0.0.dev43
+      CANDIDATE: e538b4fe0c37e52290a432d39efa2e187699c712
+      TAG: v1.0.0.dev44-test
+      ROOT: signal-export-beautifier-1.0.0.dev44
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
-          ref: acecbe58a32f0b8d900b722d09dffbee15ee8bc1
+          ref: e538b4fe0c37e52290a432d39efa2e187699c712
           persist-credentials: false
       - name: Package and verify exact source files
         shell: bash
@@ -73,6 +73,6 @@ jobs:
           out="$RUNNER_TEMP/test-preview"
           gh release create "$TAG" "$out/$ROOT.tar.zst" "$out/$ROOT.tar.zst.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" \
-            --draft --prerelease --title "v1.0.0.dev43 - testing preview" \
-            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers. Plan detects incompatible private archives before source hashing and the interactive builder selects a fresh sibling without modifying previous archives. Integrity and explicit incomplete interpretation gates remain unchanged. Includes dev41 Signal-style interface and automatic media previews. Exact candidate CI and independent acceptance pending. Use synthetic exports only. No main integration."
+            --draft --prerelease --title "v1.0.0.dev44 - testing preview" \
+            --notes "Testing only. Exact source checkout: $CANDIDATE. Product-only source archive with launchers. Numeric conversation ID ordering for inspect, list, builder and projection; web viewer displays searchable scoped chat-N IDs alongside conversation titles. Raw source IDs remain excluded from derivatives. Retains prior archive compatibility, Signal-inspired interface and bounded automatic media fixes. Exact candidate CI and independent acceptance pending. Use synthetic exports only. No main integration."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
